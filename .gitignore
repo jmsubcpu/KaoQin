@@ -22,3 +22,15 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# 安装包产物：APK 只通过 GitHub Releases 发布，不进源码树
+*.apk
+*.aab
+*.ap_
+
+# 签名密钥
+*.jks
+*.keystore
+*.p12
+keystore/
+

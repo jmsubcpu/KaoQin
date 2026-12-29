@@ -2,6 +2,10 @@
 
 本地离线运行的安卓考勤打卡应用，包名 `com.work.kaoqin`，版本 v1.1，支持 Android 8.0（API 26）及以上。
 
+## 安装
+
+到 [Releases](https://github.com/jmsubcpu/KaoQin/releases/latest) 页面下载最新 APK 安装。仓库源码树里不存放 APK，编译产物只通过 Release 发布。
+
 ## 功能一览
 
 ### 打卡（首页）
