@@ -11,8 +11,8 @@ android {
         applicationId = "com.work.kaoqin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.1"
     }
 
     buildTypes {

@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.work.kaoqin.core.Season
 import com.work.kaoqin.core.ShiftType
+import java.io.File
 
 class DbSnapshot(
     val dayMeta: List<DayMeta>,
@@ -59,6 +60,74 @@ class Repo(context: Context) {
 
     fun deletePunch(id: Long) {
         db.delete("punches", "id=?", arrayOf(id.toString()))
+    }
+
+    /** 统计打卡时间早于 beforeTime（毫秒时间戳）的照片数量和占用空间。 */
+    fun getPastPhotoUsage(beforeTime: Long): PhotoUsage {
+        var count = 0
+        var bytes = 0L
+        db.rawQuery(
+            "SELECT photo FROM punches WHERE time<? AND photo IS NOT NULL AND photo<>''",
+            arrayOf(beforeTime.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val path = c.getString(0) ?: continue
+                count++
+                val f = File(path)
+                if (f.exists() && f.isFile) bytes += f.length()
+            }
+        }
+        return PhotoUsage(count, bytes)
+    }
+
+    /**
+     * 删除打卡时间早于 beforeTime（毫秒时间戳）的打卡照片文件，并清空对应打卡记录的 photo 字段。
+     * 只删除照片，不删除任何打卡记录；返回已清理的照片记录数及实际释放的字节数。
+     */
+    fun deletePastPhotos(beforeTime: Long): PhotoUsage {
+        val targets = ArrayList<Pair<Long, String>>()
+        db.rawQuery(
+            "SELECT id,photo FROM punches WHERE time<? AND photo IS NOT NULL AND photo<>''",
+            arrayOf(beforeTime.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                targets.add(c.getLong(0) to c.getString(1))
+            }
+        }
+        if (targets.isEmpty()) return PhotoUsage(0, 0)
+
+        val d = db
+        d.beginTransaction()
+        try {
+            for ((id, _) in targets) {
+                val v = ContentValues()
+                v.putNull("photo")
+                d.update("punches", v, "id=?", arrayOf(id.toString()))
+            }
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+
+        var freed = 0L
+        val dirs = HashSet<File>()
+        for ((_, path) in targets) {
+            val f = File(path)
+            if (f.exists() && f.isFile) {
+                val len = f.length()
+                if (f.delete()) freed += len
+            }
+            f.parentFile?.let { dirs.add(it) }
+        }
+        // 顺手删掉已经变空的月份目录（不删 photos 根目录）
+        for (dir in dirs) {
+            try {
+                val children = dir.list()
+                if (dir.name != "photos" && children != null && children.isEmpty()) dir.delete()
+            } catch (_: Exception) {
+            }
+        }
+        return PhotoUsage(targets.size, freed)
     }
 
     fun getDayMeta(date: String): DayMeta? {

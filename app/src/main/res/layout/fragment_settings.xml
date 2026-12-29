@@ -848,6 +848,46 @@
                     android:text="备份是一个 JSON 文件，包含全部打卡记录、照片、缺勤说明、班次设置、节假日与手动调整，可保存到手机或网盘；换手机时导入即可完整恢复（导入会覆盖当前全部数据）。"
                     android:textColor="@color/text_tertiary"
                     android:textSize="12sp" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="12dp"
+                    android:background="@color/divider" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="打卡照片"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnCleanPhotos"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="清理过往打卡照片"
+                    android:textAllCaps="false" />
+
+                <TextView
+                    android:id="@+id/tvPhotoCleanStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="只删除今天以前的照片，打卡记录和考勤统计不受影响；今天的照片会保留。"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -856,7 +896,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:gravity="center"
-            android:text="考勤打卡 v1.6 · 数据全部保存在本机"
+            android:text="考勤打卡 v1.1 · 数据全部保存在本机"
             android:textColor="@color/text_tertiary"
             android:textSize="12sp" />
     </LinearLayout>

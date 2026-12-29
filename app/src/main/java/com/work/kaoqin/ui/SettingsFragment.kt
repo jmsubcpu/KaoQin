@@ -36,10 +36,12 @@ import com.work.kaoqin.core.SeasonSwitcher
 import com.work.kaoqin.core.ShiftType
 import com.work.kaoqin.core.TimeU
 import com.work.kaoqin.data.BackupManager
+import com.work.kaoqin.data.PhotoUsage
 import com.work.kaoqin.data.Prefs
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -68,6 +70,8 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private lateinit var tvCustomName: TextView
     private lateinit var tvCustomTimes: TextView
     private lateinit var tvBackupStatus: TextView
+    private lateinit var tvPhotoCleanStatus: TextView
+    private lateinit var btnCleanPhotos: MaterialButton
 
     private var binding = false
     private var updatingHoliday = false
@@ -115,6 +119,8 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         tvCustomName = view.findViewById(R.id.tvCustomName)
         tvCustomTimes = view.findViewById(R.id.tvCustomTimes)
         tvBackupStatus = view.findViewById(R.id.tvBackupStatus)
+        tvPhotoCleanStatus = view.findViewById(R.id.tvPhotoCleanStatus)
+        btnCleanPhotos = view.findViewById(R.id.btnCleanPhotos)
         tvExportPath.text = "点击后可选择保存文件夹和文件名"
 
         view.findViewById<View>(R.id.rowAdmin).setOnClickListener { showEditShiftDialog(ShiftType.ADMIN) }
@@ -192,6 +198,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 Toast.makeText(requireContext(), "无法打开文件选择器：${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
+        btnCleanPhotos.setOnClickListener { confirmCleanPhotos() }
     }
 
     override fun onResume() {
@@ -246,6 +253,74 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         tvPunchBefore.text = "${app.prefs.punchBefore} 分钟 ›"
         tvPunchAfter.text = "${app.prefs.punchAfter} 分钟 ›"
         refreshHolidayInfo()
+        refreshPhotoCleanStatus()
+    }
+
+    private fun startOfTodayMillis(): Long =
+        LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    private fun refreshPhotoCleanStatus() {
+        if (!isAdded) return
+        val usage = app.repo.getPastPhotoUsage(startOfTodayMillis())
+        tvPhotoCleanStatus.text = if (usage.count == 0) {
+            "今天以前没有可清理的照片"
+        } else {
+            "今天以前：${usage.count} 张照片，共 ${formatBytes(usage.bytes)}"
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes <= 0 -> "0 KB"
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.CHINA, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.CHINA, "%.2f MB", bytes / 1024.0 / 1024.0)
+    }
+
+    private fun confirmCleanPhotos() {
+        val before = startOfTodayMillis()
+        val usage = app.repo.getPastPhotoUsage(before)
+        if (usage.count == 0) {
+            AlertDialog.Builder(requireContext())
+                .setTitle("清理过往打卡照片")
+                .setMessage("今天以前没有可清理的打卡照片。\n\n今天的照片会保留，之后可以再来清理。")
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("清理过往打卡照片")
+            .setMessage("将删除今天以前的 ${usage.count} 张打卡照片（共 ${formatBytes(usage.bytes)}）。\n\n只删除照片，打卡记录、考勤统计和缺勤说明都会保留；今天的照片不受影响。")
+            .setPositiveButton("删除照片") { _, _ -> doCleanPhotos(before) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doCleanPhotos(before: Long) {
+        if (!isAdded) return
+        btnCleanPhotos.isEnabled = false
+        tvPhotoCleanStatus.text = "正在清理…"
+        val act = requireActivity()
+        val repo = app.repo
+        Thread {
+            var result: PhotoUsage? = null
+            var err: String? = null
+            try {
+                result = repo.deletePastPhotos(before)
+            } catch (e: Exception) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            act.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                btnCleanPhotos.isEnabled = true
+                val r = result
+                if (r != null) {
+                    Toast.makeText(requireContext(), "已清理 ${r.count} 张照片，释放 ${formatBytes(r.bytes)}", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(requireContext(), "清理失败：${err ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+                refreshPhotoCleanStatus()
+            }
+        }.start()
     }
 
     private fun refreshHolidayInfo() {

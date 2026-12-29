@@ -36,3 +36,9 @@ data class DayOverride(
     val date: String,
     val isWorkday: Boolean
 )
+
+/** 打卡照片占用情况：count 为照片记录数，bytes 为这些照片文件的总大小。 */
+data class PhotoUsage(
+    val count: Int,
+    val bytes: Long
+)
