@@ -160,11 +160,41 @@ class Prefs(context: Context) {
         e.apply()
     }
 
-    /** 备份用：导出全部偏好键值 */
-    fun snapshotAll(): Map<String, Any?> = sp.all
+    // ---------------- WebDAV 网盘备份 ----------------
+
+    var webdavUrl: String
+        get() = sp.getString("webdav_url", "") ?: ""
+        set(v) { sp.edit().putString("webdav_url", v.trim()).apply() }
+
+    var webdavUser: String
+        get() = sp.getString("webdav_user", "") ?: ""
+        set(v) { sp.edit().putString("webdav_user", v.trim()).apply() }
+
+    var webdavPassword: String
+        get() = sp.getString("webdav_password", "") ?: ""
+        set(v) { sp.edit().putString("webdav_password", v).apply() }
+
+    var webdavDir: String
+        get() = sp.getString("webdav_dir", "KaoQinBackup") ?: "KaoQinBackup"
+        set(v) { sp.edit().putString("webdav_dir", v.trim().trim('/')).apply() }
+
+    var webdavLastBackupAt: Long
+        get() = sp.getLong("webdav_last_backup_at", 0L)
+        set(v) { sp.edit().putLong("webdav_last_backup_at", v).apply() }
+
+    var webdavLastBackupName: String
+        get() = sp.getString("webdav_last_backup_name", "") ?: ""
+        set(v) { sp.edit().putString("webdav_last_backup_name", v).apply() }
+
+    fun webdavConfig(): WebDavConfig = WebDavConfig(
+        serverUrl = webdavUrl,
+        username = webdavUser,
+        password = webdavPassword,
+        directory = webdavDir
+    )
 
     /**
-     * v1.4 调整行政班默认时间：
+     * 调整行政班默认时间：
      * 上午 08:30–12:00 不变；下午 夏季 15:00–18:30、冬季 14:30–18:00。
      * 如果旧版默认值曾被保存进偏好（等于旧默认），清掉让它回落到新默认；用户自己改过的时间保留。
      * @return true 表示本次首次执行了迁移
@@ -178,23 +208,33 @@ class Prefs(context: Context) {
         return true
     }
 
-    /** 恢复用：清空后写回偏好键值 */
+    /** 备份用：导出全部偏好键值（排除只属于本机的网盘账号和密码）。 */
+    fun snapshotAll(): Map<String, Any?> =
+        sp.all.filterKeys { !it.startsWith(WEBDAV_KEY_PREFIX) }
+
+    /** 恢复用：清空后写回偏好键值；保留本机的 WebDAV 配置，避免恢复后还要重填。 */
     fun restoreAll(data: Map<String, Any?>) {
+        val keepWebdav = sp.all.filterKeys { it.startsWith(WEBDAV_KEY_PREFIX) }
         val e = sp.edit()
         e.clear()
-        for ((k, v) in data) {
-            when (v) {
-                is Boolean -> e.putBoolean(k, v)
-                is Int -> e.putInt(k, v)
-                is Long -> e.putLong(k, v)
-                is Float -> e.putFloat(k, v)
-                is String -> e.putString(k, v)
-            }
-        }
+        for ((k, v) in keepWebdav) putValue(e, k, v)
+        for ((k, v) in data) putValue(e, k, v)
         e.apply()
     }
 
+    private fun putValue(e: android.content.SharedPreferences.Editor, k: String, v: Any?) {
+        when (v) {
+            is Boolean -> e.putBoolean(k, v)
+            is Int -> e.putInt(k, v)
+            is Long -> e.putLong(k, v)
+            is Float -> e.putFloat(k, v)
+            is String -> e.putString(k, v)
+        }
+    }
+
     companion object {
+        private const val WEBDAV_KEY_PREFIX = "webdav_"
+
         fun defaultTimes(season: Season, shift: ShiftType): List<Int> = when (shift) {
             ShiftType.ADMIN ->
                 if (season == Season.SUMMER) listOf(510, 720, 900, 1110)   // 08:30–12:00 / 15:00–18:30

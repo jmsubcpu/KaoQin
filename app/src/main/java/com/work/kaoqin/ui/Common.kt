@@ -41,6 +41,21 @@ fun statusStyle(status: String): StatusStyle = when (status) {
     else -> StatusStyle(0xFF64748B.toInt(), 0xFFEEF2F7.toInt())
 }
 
+/** 请假 / 缺勤说明类型对应的标签配色 */
+fun reasonStyle(reason: String): StatusStyle = when {
+    reason.contains("病假") -> StatusStyle(0xFFDC2626.toInt(), 0xFFFDE8E8.toInt())
+    reason.contains("事假") -> StatusStyle(0xFFB45309.toInt(), 0xFFFDEED4.toInt())
+    reason.contains("年假") -> StatusStyle(0xFF15803D.toInt(), 0xFFE4F5EA.toInt())
+    reason.contains("调休") -> StatusStyle(0xFF6D28D9.toInt(), 0xFFEFE8FD.toInt())
+    reason.contains("公差") -> StatusStyle(0xFF2563EB.toInt(), 0xFFE8F0FE.toInt())
+    else -> StatusStyle(0xFF475569.toInt(), 0xFFE6EAF1.toInt())
+}
+
+/** 全天 / 半天范围标签的配色：全天蓝色、半天橙色，统计明细各页统一使用 */
+fun scopeStyle(isFullScope: Boolean): StatusStyle =
+    if (isFullScope) StatusStyle(0xFF2563EB.toInt(), 0xFFE8F0FE.toInt())
+    else StatusStyle(0xFFB45309.toInt(), 0xFFFDEED4.toInt())
+
 fun roundedBg(color: Int, radiusDp: Float, strokeColor: Int? = null, strokeWidthDp: Float = 0f): GradientDrawable {
     val density = android.content.res.Resources.getSystem().displayMetrics.density
     val g = GradientDrawable()

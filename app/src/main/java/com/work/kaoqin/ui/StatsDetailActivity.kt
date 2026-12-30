@@ -19,6 +19,8 @@ import androidx.core.view.WindowCompat
 import com.work.kaoqin.App
 import com.work.kaoqin.R
 import com.work.kaoqin.core.AttendanceCalc
+import com.work.kaoqin.core.DayResult
+import com.work.kaoqin.core.SegmentResult
 import com.work.kaoqin.core.Status
 import com.work.kaoqin.core.TimeU
 import java.time.LocalDate
@@ -37,7 +39,15 @@ class StatsDetailActivity : AppCompatActivity() {
     private var ym: YearMonth = YearMonth.now()
     private var type: String = "attend"
 
-    private data class DetailRow(val date: LocalDate, val text: String)
+    private data class CardTag(val text: String, val fg: Int, val bg: Int)
+    private data class CardEntry(val tags: List<CardTag>, val note: String? = null)
+    private data class InfoCard(
+        val date: LocalDate,
+        val badge: CardTag,
+        val entries: List<CardEntry>,
+        val selectable: Boolean = false
+    )
+
     private data class SelectableRow(val dateKey: String, val item: View, val check: TextView)
 
     private var selectionMode = false
@@ -83,25 +93,63 @@ class StatsDetailActivity : AppCompatActivity() {
 
     private fun formatDays(half: Int): String = if (half % 2 == 0) "${half / 2}" else "${half / 2}.5"
 
-    private fun explainParts(d: com.work.kaoqin.core.DayResult): String {
-        val segs = d.segments.filter { it.status == Status.EXPLAINED }
-        if (segs.isEmpty()) return "已说明"
-        val first = segs.first()
-        if (segs.size > 1 && segs.all { it.reason == first.reason && it.note == first.note }) {
-            val note = if (!first.note.isNullOrBlank()) "（${first.note}）" else ""
-            return "${first.reason ?: "已说明"}$note"
-        }
-        return segs.joinToString("；") { seg ->
-            val note = if (!seg.note.isNullOrBlank()) "（${seg.note}）" else ""
-            "${seg.name}：${seg.reason ?: "已说明"}$note"
-        }
-    }
-
     private fun openDayDetail(date: LocalDate) {
         startActivity(
             Intent(this, DayDetailActivity::class.java).putExtra("date", date.toString())
         )
     }
+
+    // ---------------- 标签样式 ----------------
+
+    private fun tag(text: String, fg: Int, bg: Int) = CardTag(text, fg, bg)
+
+    private fun successTag(text: String) = tag(text, 0xFF15803D.toInt(), 0xFFE4F5EA.toInt())
+    private fun dangerTag(text: String) = tag(text, 0xFFDC2626.toInt(), 0xFFFDE8E8.toInt())
+    private fun warnTag(text: String) = tag(text, 0xFFB45309.toInt(), 0xFFFDEED4.toInt())
+    private fun primaryTag(text: String) = tag(text, 0xFF2563EB.toInt(), 0xFFE8F0FE.toInt())
+    private fun extraTag(text: String) = tag(text, 0xFF6D28D9.toInt(), 0xFFEFE8FD.toInt())
+    private fun neutralTag(text: String) = tag(text, 0xFF64748B.toInt(), 0xFFEEF2F7.toInt())
+    private fun slateTag(text: String) = tag(text, 0xFF475569.toInt(), 0xFFE6EAF1.toInt())
+
+    private fun scopeBadge(isFullScope: Boolean): CardTag {
+        val st = scopeStyle(isFullScope)
+        return tag(if (isFullScope) "全天" else "半天", st.fg, st.bg)
+    }
+
+    private fun missingDetail(d: DayResult): String? =
+        d.segments
+            .filter { it.status == Status.ABSENT || it.status == Status.MISSING }
+            .joinToString("；") { seg ->
+                val what = if (seg.status == Status.ABSENT) "未打卡" else seg.statusLabel.substringBefore(" ·")
+                "${seg.name}$what"
+            }
+            .ifBlank { null }
+
+    private fun explainEntries(d: DayResult, isFullScope: Boolean): List<CardEntry> {
+        val segs = d.segments.filter { it.status == Status.EXPLAINED }
+        val entries: List<SegmentResult> = when {
+            segs.isEmpty() -> emptyList()
+            // 全天两个时段填写的是同一条说明，合并成一条展示，不再重复标时段
+            segs.size > 1 && segs.all { it.reason == segs.first().reason && it.note == segs.first().note } -> listOf(segs.first())
+            else -> segs
+        }
+        if (entries.isEmpty()) {
+            return listOf(CardEntry(listOf(slateTag("已说明"))))
+        }
+        return entries.map { seg ->
+            val chips = ArrayList<CardTag>()
+            // 半天说明（或全天但上下午说明不同）时标出具体时段
+            if ((!isFullScope || entries.size > 1) && seg.name.isNotBlank()) {
+                chips.add(neutralTag(seg.name))
+            }
+            val reason = seg.reason?.trim().orEmpty().ifEmpty { "已说明" }
+            val style = reasonStyle(reason)
+            chips.add(tag(reason, style.fg, style.bg))
+            CardEntry(chips, seg.note?.trim().orEmpty().ifEmpty { null })
+        }
+    }
+
+    // ---------------- 页面数据 ----------------
 
     private fun render() {
         selectionMode = false
@@ -124,26 +172,32 @@ class StatsDetailActivity : AppCompatActivity() {
                 tvSubtitle.text = "$monthPrefix · 出勤 ${formatDays(s.attendedHalfDays)} 天 · 全勤 ${s.fullAttendanceDays} 天 · 应出勤 ${s.monthWorkdays} 天"
                 val fullDays = days.filter { !it.isFuture && it.workday.isWorkday && it.satisfiedHalf >= 2 }
                 val halfDays = days.filter { !it.isFuture && it.workday.isWorkday && it.satisfiedHalf == 1 }
-                addSection(
+
+                addInfoSection(
                     "全天出勤 · ${fullDays.size} 天",
                     fullDays.map { d ->
-                        val extra = when (d.dayStatus) {
-                            Status.LATE, Status.EARLY, Status.LATE_EARLY -> " · ${d.dayLabel}"
-                            else -> ""
+                        val chips = ArrayList<CardTag>()
+                        chips.add(successTag("满勤"))
+                        if (d.dayStatus == Status.LATE || d.dayStatus == Status.EARLY || d.dayStatus == Status.LATE_EARLY) {
+                            chips.add(warnTag(d.dayLabel))
                         }
-                        DetailRow(d.localDate, "全天满勤$extra")
+                        InfoCard(d.localDate, scopeBadge(true), listOf(CardEntry(chips)))
                     }
                 )
-                addSection(
+                addInfoSection(
                     "半天出勤 · ${halfDays.size} 个半天",
                     halfDays.map { d ->
-                        val extra = when {
-                            d.isToday -> " · 今天进行中"
-                            d.dayStatus == Status.ABSENT_HALF -> " · 另一半天缺勤"
-                            d.dayStatus == Status.EXPLAINED_HALF -> " · 另一半天已说明"
-                            else -> ""
+                        val chips = ArrayList<CardTag>()
+                        chips.add(successTag("半天满勤"))
+                        if (d.dayStatus == Status.LATE || d.dayStatus == Status.EARLY || d.dayStatus == Status.LATE_EARLY) {
+                            chips.add(warnTag(d.dayLabel))
                         }
-                        DetailRow(d.localDate, "半天满勤$extra")
+                        when {
+                            d.isToday -> chips.add(primaryTag("今天进行中"))
+                            d.dayStatus == Status.ABSENT_HALF -> chips.add(dangerTag("另一半天缺勤"))
+                            d.dayStatus == Status.EXPLAINED_HALF -> chips.add(slateTag("另一半天已说明"))
+                        }
+                        InfoCard(d.localDate, scopeBadge(false), listOf(CardEntry(chips)))
                     }
                 )
             }
@@ -153,11 +207,20 @@ class StatsDetailActivity : AppCompatActivity() {
                 val otText = if (s.totalOvertimeMin > 0) " · 加班 ${TimeU.durationCn(s.totalOvertimeMin)}" else ""
                 tvSubtitle.text = "$monthPrefix · 总工时 ${String.format(Locale.CHINA, "%.1f", s.totalWorkMin / 60f)} 小时$otText"
                 val worked = days.filter { it.totalWorkMin > 0 }
-                addSection(
+                addInfoSection(
                     "有工时记录 · ${worked.size} 天",
                     worked.map { d ->
-                        val ot = if (d.totalOvertimeMin > 0) " · 加班 ${TimeU.durationCn(d.totalOvertimeMin)}" else ""
-                        DetailRow(d.localDate, "${String.format(Locale.CHINA, "%.1f", d.totalWorkMin / 60f)} 小时$ot")
+                        val hours = String.format(Locale.CHINA, "%.1f", d.totalWorkMin / 60f)
+                        val chips = if (d.totalOvertimeMin > 0) {
+                            listOf(extraTag("加班 ${TimeU.durationCn(d.totalOvertimeMin)}"))
+                        } else {
+                            listOf(neutralTag("无加班"))
+                        }
+                        InfoCard(
+                            d.localDate,
+                            primaryTag("$hours 小时"),
+                            listOf(CardEntry(chips))
+                        )
                     }
                 )
             }
@@ -168,46 +231,45 @@ class StatsDetailActivity : AppCompatActivity() {
                 val pastWork = days.filter { it.localDate.isBefore(today) && it.workday.isWorkday }
                 val fullAbsent = pastWork.filter { it.absentHalf >= 2 }
                 val halfAbsent = pastWork.filter { it.absentHalf == 1 }
-
-                addSection(
-                    "全天缺勤 · ${fullAbsent.size} 天",
-                    fullAbsent.map { d ->
-                        val missing = d.segments
-                            .filter { it.status == Status.ABSENT || it.status == Status.MISSING }
-                            .joinToString("、") { seg ->
-                                val what = if (seg.status == Status.ABSENT) "未打卡" else seg.statusLabel.substringBefore(" ·")
-                                "${seg.name}$what"
-                            }
-                        DetailRow(d.localDate, "缺勤 1 天（2 个半天）" + if (missing.isNotBlank()) " · $missing" else "")
-                    }
-                )
-                addSection(
-                    "半天缺勤 · ${halfAbsent.size} 个半天",
-                    halfAbsent.map { d ->
-                        val missing = d.segments
-                            .filter { it.status == Status.ABSENT || it.status == Status.MISSING }
-                            .joinToString("、") { seg ->
-                                val what = if (seg.status == Status.ABSENT) "未打卡" else seg.statusLabel.substringBefore(" ·")
-                                "${seg.name}$what"
-                            }
-                        DetailRow(d.localDate, "缺勤半天 · $missing")
-                    }
-                )
-
                 val lateDayList = pastWork.filter { d -> d.segments.any { it.lateFlag } }
                 val earlyDayList = pastWork.filter { d -> d.segments.any { it.earlyFlag } }
-                addSection(
-                    "迟到 · ${lateDayList.size} 天（${s.lateCount} 次）",
-                    lateDayList.map { d ->
-                        val parts = d.segments.filter { it.lateFlag }.joinToString("、") { "${it.name} 迟到 ${it.lateMin} 分钟" }
-                        DetailRow(d.localDate, parts)
+
+                addInfoSection(
+                    "全天缺勤 · ${fullAbsent.size} 天",
+                    fullAbsent.map { d ->
+                        InfoCard(
+                            d.localDate,
+                            scopeBadge(true),
+                            listOf(CardEntry(listOf(dangerTag("缺勤 1 天（2 个半天）")), missingDetail(d)))
+                        )
                     }
                 )
-                addSection(
+                addInfoSection(
+                    "半天缺勤 · ${halfAbsent.size} 个半天",
+                    halfAbsent.map { d ->
+                        InfoCard(
+                            d.localDate,
+                            scopeBadge(false),
+                            listOf(CardEntry(listOf(dangerTag("缺勤半天")), missingDetail(d)))
+                        )
+                    }
+                )
+                addInfoSection(
+                    "迟到 · ${lateDayList.size} 天（${s.lateCount} 次）",
+                    lateDayList.map { d ->
+                        val entries = d.segments.filter { it.lateFlag }.map { seg ->
+                            CardEntry(listOf(neutralTag(seg.name), warnTag("迟到 ${seg.lateMin} 分钟")))
+                        }
+                        InfoCard(d.localDate, warnTag("迟到"), entries)
+                    }
+                )
+                addInfoSection(
                     "早退 · ${earlyDayList.size} 天（${s.earlyCount} 次）",
                     earlyDayList.map { d ->
-                        val parts = d.segments.filter { it.earlyFlag }.joinToString("、") { "${it.name} 早退 ${it.earlyMin} 分钟" }
-                        DetailRow(d.localDate, parts)
+                        val entries = d.segments.filter { it.earlyFlag }.map { seg ->
+                            CardEntry(listOf(neutralTag(seg.name), warnTag("早退 ${seg.earlyMin} 分钟")))
+                        }
+                        InfoCard(d.localDate, warnTag("早退"), entries)
                     }
                 )
             }
@@ -221,15 +283,17 @@ class StatsDetailActivity : AppCompatActivity() {
                 val fullExplained = pastWork.filter { it.explainedHalf >= 2 }
                 val halfExplained = pastWork.filter { it.explainedHalf == 1 }
 
-                addSection(
+                addInfoSection(
                     "全天说明 · ${fullExplained.size} 天",
-                    fullExplained.map { d -> DetailRow(d.localDate, "全天说明 · ${explainParts(d)}") },
-                    selectable = true
+                    fullExplained.map { d ->
+                        InfoCard(d.localDate, scopeBadge(true), explainEntries(d, true), selectable = true)
+                    }
                 )
-                addSection(
+                addInfoSection(
                     "半天说明 · ${halfExplained.size} 个半天",
-                    halfExplained.map { d -> DetailRow(d.localDate, "半天说明 · ${explainParts(d)}") },
-                    selectable = true
+                    halfExplained.map { d ->
+                        InfoCard(d.localDate, scopeBadge(false), explainEntries(d, false), selectable = true)
+                    }
                 )
             }
 
@@ -239,25 +303,31 @@ class StatsDetailActivity : AppCompatActivity() {
                 val pastWork = days.filter { it.localDate.isBefore(today) && it.workday.isWorkday }
                 val lateDayList = pastWork.filter { d -> d.segments.any { it.lateFlag } }
                 val earlyDayList = pastWork.filter { d -> d.segments.any { it.earlyFlag } }
-                addSection(
+                addInfoSection(
                     "迟到 · ${lateDayList.size} 天（${s.lateCount} 次）",
                     lateDayList.map { d ->
-                        val parts = d.segments.filter { it.lateFlag }.joinToString("、") { "${it.name} 迟到 ${it.lateMin} 分钟" }
-                        DetailRow(d.localDate, parts)
+                        val entries = d.segments.filter { it.lateFlag }.map { seg ->
+                            CardEntry(listOf(neutralTag(seg.name), warnTag("迟到 ${seg.lateMin} 分钟")))
+                        }
+                        InfoCard(d.localDate, warnTag("迟到"), entries)
                     }
                 )
-                addSection(
+                addInfoSection(
                     "早退 · ${earlyDayList.size} 天（${s.earlyCount} 次）",
                     earlyDayList.map { d ->
-                        val parts = d.segments.filter { it.earlyFlag }.joinToString("、") { "${it.name} 早退 ${it.earlyMin} 分钟" }
-                        DetailRow(d.localDate, parts)
+                        val entries = d.segments.filter { it.earlyFlag }.map { seg ->
+                            CardEntry(listOf(neutralTag(seg.name), warnTag("早退 ${seg.earlyMin} 分钟")))
+                        }
+                        InfoCard(d.localDate, warnTag("早退"), entries)
                     }
                 )
             }
         }
     }
 
-    private fun addSection(title: String, rows: List<DetailRow>, selectable: Boolean = false) {
+    // ---------------- 统一卡片列表 ----------------
+
+    private fun addListHeader(title: String) {
         val header = TextView(this)
         header.text = title
         header.textSize = 13.5f
@@ -270,28 +340,85 @@ class StatsDetailActivity : AppCompatActivity() {
         hlp.bottomMargin = dp(2)
         header.layoutParams = hlp
         llList.addView(header)
+    }
 
-        if (rows.isEmpty()) {
-            val empty = TextView(this)
-            empty.text = "暂无"
-            empty.textSize = 13f
-            empty.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
-            empty.setPadding(dp(4), dp(10), dp(4), dp(10))
-            llList.addView(empty)
+    private fun addEmptyPlaceholder() {
+        val empty = TextView(this)
+        empty.text = "暂无"
+        empty.textSize = 13f
+        empty.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
+        empty.setPadding(dp(4), dp(10), dp(4), dp(10))
+        llList.addView(empty)
+    }
+
+    private fun makeTag(spec: CardTag): TextView {
+        val tv = TextView(this)
+        tv.text = spec.text
+        tv.textSize = 12f
+        tv.setTypeface(tv.typeface, Typeface.BOLD)
+        tv.setTextColor(spec.fg)
+        tv.includeFontPadding = false
+        tv.setPadding(dp(8), dp(4), dp(8), dp(4))
+        tv.background = roundedBg(spec.bg, 7f)
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.rightMargin = dp(6)
+        tv.layoutParams = lp
+        return tv
+    }
+
+    private fun addInfoSection(title: String, cards: List<InfoCard>) {
+        addListHeader(title)
+        if (cards.isEmpty()) {
+            addEmptyPlaceholder()
             return
         }
-
         val inflater = LayoutInflater.from(this)
-        rows.forEachIndexed { index, row ->
-            val item = inflater.inflate(R.layout.item_stat_row, llList, false)
-            val tvDate = item.findViewById<TextView>(R.id.tvRowDate)
-            val tvText = item.findViewById<TextView>(R.id.tvRowText)
-            tvDate.text = TimeU.mdWeekCn(row.date)
-            tvText.text = row.text
+        cards.forEach { card ->
+            val item = inflater.inflate(R.layout.item_info_card, llList, false)
+            val cardLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            cardLp.bottomMargin = dp(8)
+            item.layoutParams = cardLp
+            item.background = roundedBg(Color.WHITE, 14f)
 
-            if (selectable) {
-                val check = item.findViewById<TextView>(R.id.tvRowCheck)
-                val dateKey = row.date.toString()
+            val tvDate = item.findViewById<TextView>(R.id.tvRowDate)
+            val tvBadge = item.findViewById<TextView>(R.id.tvCardBadge)
+            val llEntries = item.findViewById<LinearLayout>(R.id.llCardEntries)
+            val check = item.findViewById<TextView>(R.id.tvRowCheck)
+
+            tvDate.text = TimeU.mdWeekCn(card.date)
+            tvBadge.text = card.badge.text
+            tvBadge.setTextColor(card.badge.fg)
+            tvBadge.background = roundedBg(card.badge.bg, 10f)
+
+            card.entries.forEachIndexed { idx, entry ->
+                val entryView = LinearLayout(this)
+                entryView.orientation = LinearLayout.VERTICAL
+                val entryLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                if (idx > 0) entryLp.topMargin = dp(9)
+                entryView.layoutParams = entryLp
+
+                val chips = LinearLayout(this)
+                chips.orientation = LinearLayout.HORIZONTAL
+                chips.gravity = android.view.Gravity.CENTER_VERTICAL
+                entry.tags.forEach { chips.addView(makeTag(it)) }
+                entryView.addView(chips)
+
+                if (!entry.note.isNullOrBlank()) {
+                    val tvNote = TextView(this)
+                    tvNote.text = entry.note
+                    tvNote.textSize = 14f
+                    tvNote.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+                    tvNote.setLineSpacing(0f, 1.18f)
+                    val noteLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    noteLp.topMargin = dp(6)
+                    tvNote.layoutParams = noteLp
+                    entryView.addView(tvNote)
+                }
+                llEntries.addView(entryView)
+            }
+
+            if (card.selectable) {
+                val dateKey = card.date.toString()
                 selectableRows.add(SelectableRow(dateKey, item, check))
                 item.setOnLongClickListener { v ->
                     v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -305,18 +432,12 @@ class StatsDetailActivity : AppCompatActivity() {
                     true
                 }
                 item.setOnClickListener {
-                    if (selectionMode) toggleDate(dateKey) else openDayDetail(row.date)
+                    if (selectionMode) toggleDate(dateKey) else openDayDetail(card.date)
                 }
             } else {
-                item.setOnClickListener { openDayDetail(row.date) }
+                item.setOnClickListener { openDayDetail(card.date) }
             }
             llList.addView(item)
-
-            if (index < rows.size - 1) {
-                val divider = View(this)
-                divider.setBackgroundColor(ContextCompat.getColor(this, R.color.divider))
-                llList.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
-            }
         }
     }
 
@@ -352,12 +473,12 @@ class StatsDetailActivity : AppCompatActivity() {
                 r.check.text = "✓"
                 r.check.setTextColor(Color.WHITE)
                 r.check.background = roundedBg(primary, 11f)
-                r.item.setBackgroundColor(0xFFEAF2FF.toInt())
+                r.item.setBackground(roundedBg(0xFFEAF2FF.toInt(), 14f))
             } else {
                 r.check.text = ""
                 r.check.setTextColor(Color.TRANSPARENT)
                 r.check.background = roundedBg(Color.WHITE, 11f, 0xFFCBD5E1.toInt(), 1.5f)
-                r.item.setBackgroundColor(Color.TRANSPARENT)
+                r.item.setBackground(roundedBg(Color.WHITE, 14f))
             }
         }
         tvTitle.text = "已选 ${selectedDates.size} 项"

@@ -99,7 +99,9 @@ class DayDetailActivity : AppCompatActivity() {
             val tvSegStatus = item.findViewById<TextView>(R.id.tvSegStatus)
             val tvSegSched = item.findViewById<TextView>(R.id.tvSegSched)
             val tvSegActual = item.findViewById<TextView>(R.id.tvSegActual)
-            val tvSegReason = item.findViewById<TextView>(R.id.tvSegReason)
+            val llSegReason = item.findViewById<LinearLayout>(R.id.llSegReason)
+            val tvReasonTag = item.findViewById<TextView>(R.id.tvSegReasonTag)
+            val tvReasonNote = item.findViewById<TextView>(R.id.tvSegReasonNote)
             val btnAction = item.findViewById<TextView>(R.id.btnSegAction)
 
             tvSegName.text = seg.name
@@ -116,10 +118,21 @@ class DayDetailActivity : AppCompatActivity() {
             tvSegActual.text = actualLine
 
             if (seg.reason != null && seg.status == Status.EXPLAINED) {
-                tvSegReason.visibility = View.VISIBLE
-                tvSegReason.text = "说明：${seg.reason}" + if (!seg.note.isNullOrBlank()) "（${seg.note}）" else ""
+                llSegReason.visibility = View.VISIBLE
+                val reason = seg.reason.trim().ifEmpty { "已说明" }
+                val rs = reasonStyle(reason)
+                tvReasonTag.text = reason
+                tvReasonTag.setTextColor(rs.fg)
+                tvReasonTag.background = roundedBg(rs.bg, 7f)
+                val note = seg.note?.trim().orEmpty()
+                if (note.isNotEmpty()) {
+                    tvReasonNote.visibility = View.VISIBLE
+                    tvReasonNote.text = note
+                } else {
+                    tvReasonNote.visibility = View.GONE
+                }
             } else {
-                tvSegReason.visibility = View.GONE
+                llSegReason.visibility = View.GONE
             }
 
             btnAction.text = if (seg.status == Status.EXPLAINED) "修改 / 清除说明" else "填写缺勤 / 请假说明"

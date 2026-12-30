@@ -38,6 +38,10 @@ import com.work.kaoqin.core.TimeU
 import com.work.kaoqin.data.BackupManager
 import com.work.kaoqin.data.PhotoUsage
 import com.work.kaoqin.data.Prefs
+import com.work.kaoqin.data.WebDavClient
+import com.work.kaoqin.data.WebDavConfig
+import com.work.kaoqin.data.WebDavFile
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.YearMonth
@@ -72,9 +76,15 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private lateinit var tvBackupStatus: TextView
     private lateinit var tvPhotoCleanStatus: TextView
     private lateinit var btnCleanPhotos: MaterialButton
+    private lateinit var tvWebdavInfo: TextView
+    private lateinit var tvWebdavStatus: TextView
+    private lateinit var btnWebdavConfig: MaterialButton
+    private lateinit var btnWebdavBackup: MaterialButton
+    private lateinit var btnWebdavRestore: MaterialButton
 
     private var binding = false
     private var updatingHoliday = false
+    private var webdavBusy = false
 
     private val createBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) doExportBackup(uri)
@@ -121,6 +131,11 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         tvBackupStatus = view.findViewById(R.id.tvBackupStatus)
         tvPhotoCleanStatus = view.findViewById(R.id.tvPhotoCleanStatus)
         btnCleanPhotos = view.findViewById(R.id.btnCleanPhotos)
+        tvWebdavInfo = view.findViewById(R.id.tvWebdavInfo)
+        tvWebdavStatus = view.findViewById(R.id.tvWebdavStatus)
+        btnWebdavConfig = view.findViewById(R.id.btnWebdavConfig)
+        btnWebdavBackup = view.findViewById(R.id.btnWebdavBackup)
+        btnWebdavRestore = view.findViewById(R.id.btnWebdavRestore)
         tvExportPath.text = "点击后可选择保存文件夹和文件名"
 
         view.findViewById<View>(R.id.rowAdmin).setOnClickListener { showEditShiftDialog(ShiftType.ADMIN) }
@@ -199,6 +214,9 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             }
         }
         btnCleanPhotos.setOnClickListener { confirmCleanPhotos() }
+        btnWebdavConfig.setOnClickListener { showWebdavConfigDialog() }
+        btnWebdavBackup.setOnClickListener { startWebdavBackup() }
+        btnWebdavRestore.setOnClickListener { startWebdavRestoreList() }
     }
 
     override fun onResume() {
@@ -254,6 +272,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         tvPunchAfter.text = "${app.prefs.punchAfter} 分钟 ›"
         refreshHolidayInfo()
         refreshPhotoCleanStatus()
+        refreshWebdavInfo()
     }
 
     private fun startOfTodayMillis(): Long =
@@ -737,6 +756,323 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 } else {
                     tvBackupStatus.text = result
                     Toast.makeText(requireContext(), result, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    // ---------------- WebDAV 网盘备份 ----------------
+
+    private fun refreshWebdavInfo() {
+        if (!isAdded) return
+        val prefs = app.prefs
+        val url = prefs.webdavUrl
+        if (url.isBlank()) {
+            tvWebdavInfo.text = "尚未配置 WebDAV 网盘"
+        } else {
+            val host = try {
+                val u = if (url.startsWith("http://", true) || url.startsWith("https://", true)) url else "https://$url"
+                URL(u).host ?: url
+            } catch (_: Exception) {
+                url
+            }
+            val dir = prefs.webdavDir.trim().trim('/')
+            tvWebdavInfo.text = "服务器：$host · 目录：${dir.ifBlank { "根目录" }}"
+        }
+        val last = prefs.webdavLastBackupAt
+        if (!webdavBusy) {
+            tvWebdavStatus.text = if (last > 0) {
+                "上次备份：" + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(last))
+            } else {
+                "还没有备份到网盘"
+            }
+        }
+        val enabled = !webdavBusy
+        btnWebdavConfig.isEnabled = enabled
+        btnWebdavBackup.isEnabled = enabled
+        btnWebdavRestore.isEnabled = enabled
+    }
+
+    private fun setWebdavBusy(busy: Boolean) {
+        webdavBusy = busy
+        if (!isAdded) return
+        val enabled = !busy
+        btnWebdavConfig.isEnabled = enabled
+        btnWebdavBackup.isEnabled = enabled
+        btnWebdavRestore.isEnabled = enabled
+    }
+
+    private fun showWebdavConfigDialog() {
+        if (webdavBusy) return
+        val ctx = requireContext()
+        val prefs = app.prefs
+        val scroll = ScrollView(ctx)
+        val ll = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+
+        ll.addView(fieldLabel(ctx, "服务器地址"))
+        val etUrl = EditText(ctx).apply {
+            hint = "https://dav.jianguoyun.com/dav/"
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setText(prefs.webdavUrl)
+        }
+        ll.addView(etUrl)
+
+        ll.addView(fieldLabel(ctx, "账号"))
+        val etUser = EditText(ctx).apply {
+            hint = "账号或邮箱"
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setText(prefs.webdavUser)
+        }
+        ll.addView(etUser)
+
+        ll.addView(fieldLabel(ctx, "密码"))
+        val etPass = EditText(ctx).apply {
+            hint = "密码或应用专用密码"
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setText(prefs.webdavPassword)
+        }
+        ll.addView(etPass)
+
+        ll.addView(fieldLabel(ctx, "保存目录"))
+        val etDir = EditText(ctx).apply {
+            hint = "留空则直接保存在服务器地址下"
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+            setText(prefs.webdavDir)
+        }
+        ll.addView(etDir)
+
+        ll.addView(hintText(ctx, "支持坚果云、Nextcloud 等 WebDAV 网盘；坚果云请填写应用密码。保存目录会自动创建，可留空直接保存在服务器地址下。账号和密码只保存在本机，不会写入备份文件。"))
+
+        scroll.addView(ll)
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("WebDAV 网盘设置")
+            .setView(scroll)
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("测试连接", null)
+            .create()
+        dialog.show()
+
+        fun readConfig(): WebDavConfig = WebDavConfig(
+            serverUrl = etUrl.text.toString().trim(),
+            username = etUser.text.toString().trim(),
+            password = etPass.text.toString(),
+            directory = etDir.text.toString().trim()
+        )
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val cfg = readConfig()
+            val err = cfg.validate()
+            if (err != null) {
+                Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            prefs.webdavUrl = cfg.normalizedServerUrl()
+            prefs.webdavUser = cfg.username
+            prefs.webdavPassword = cfg.password
+            prefs.webdavDir = cfg.directory
+            Toast.makeText(ctx, "已保存 WebDAV 设置", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+            refreshWebdavInfo()
+        }
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val cfg = readConfig()
+            val err = cfg.validate()
+            if (err != null) {
+                Toast.makeText(ctx, err, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val btnTest = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+            val btnSave = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            btnTest.isEnabled = false
+            btnSave.isEnabled = false
+            btnTest.text = "正在测试…"
+            val act = requireActivity()
+            Thread {
+                val msg = try {
+                    WebDavClient.testConnection(cfg)
+                    "连接成功"
+                } catch (e: Exception) {
+                    "连接失败：${e.message ?: "未知错误"}"
+                }
+                act.runOnUiThread {
+                    if (!isAdded || !dialog.isShowing) return@runOnUiThread
+                    btnTest.isEnabled = true
+                    btnTest.text = "测试连接"
+                    btnSave.isEnabled = true
+                    Toast.makeText(act.applicationContext, msg, Toast.LENGTH_LONG).show()
+                }
+            }.start()
+        }
+    }
+
+    private fun ensureWebdavConfigured(): WebDavConfig? {
+        val cfg = app.prefs.webdavConfig()
+        val err = cfg.validate()
+        if (err != null) {
+            Toast.makeText(requireContext(), "请先配置 WebDAV 网盘", Toast.LENGTH_SHORT).show()
+            showWebdavConfigDialog()
+            return null
+        }
+        return cfg
+    }
+
+    private fun startWebdavBackup() {
+        if (webdavBusy) return
+        val cfg = ensureWebdavConfigured() ?: return
+        setWebdavBusy(true)
+        tvWebdavStatus.text = "正在备份到网盘…"
+        val act = requireActivity()
+        val ctx = act.applicationContext
+        val repo = app.repo
+        val prefs = app.prefs
+        Thread {
+            var okMsg: String? = null
+            var errMsg: String? = null
+            try {
+                val json = BackupManager.buildJson(ctx, repo, prefs)
+                val fileName = "kaoqin-backup-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.CHINA).format(Date()) + ".json"
+                val bytes = json.toByteArray(Charsets.UTF_8)
+                WebDavClient.upload(cfg, fileName, bytes)
+                prefs.webdavLastBackupAt = System.currentTimeMillis()
+                prefs.webdavLastBackupName = fileName
+                val kb = (bytes.size / 1024).coerceAtLeast(1)
+                okMsg = "已备份到网盘（约 ${kb} KB）"
+            } catch (e: Exception) {
+                errMsg = e.message ?: e.javaClass.simpleName
+            }
+            act.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                setWebdavBusy(false)
+                refreshWebdavInfo()
+                val ok = okMsg
+                if (ok != null) {
+                    tvWebdavStatus.text = ok
+                    Toast.makeText(requireContext(), ok, Toast.LENGTH_LONG).show()
+                } else {
+                    val msg = "备份失败：${errMsg ?: "未知错误"}"
+                    tvWebdavStatus.text = msg
+                    Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    private fun startWebdavRestoreList() {
+        if (webdavBusy) return
+        val cfg = ensureWebdavConfigured() ?: return
+        setWebdavBusy(true)
+        tvWebdavStatus.text = "正在读取网盘备份列表…"
+        val act = requireActivity()
+        Thread {
+            var files: List<WebDavFile>? = null
+            var errMsg: String? = null
+            try {
+                files = WebDavClient.listBackups(cfg)
+            } catch (e: Exception) {
+                errMsg = e.message ?: e.javaClass.simpleName
+            }
+            act.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                setWebdavBusy(false)
+                refreshWebdavInfo()
+                val list = files
+                if (list == null) {
+                    val msg = "读取备份列表失败：${errMsg ?: "未知错误"}"
+                    tvWebdavStatus.text = msg
+                    Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+                } else if (list.isEmpty()) {
+                    tvWebdavStatus.text = "网盘里还没有备份文件"
+                    Toast.makeText(requireContext(), "网盘里还没有备份文件，请先备份", Toast.LENGTH_LONG).show()
+                } else {
+                    tvWebdavStatus.text = "网盘里共有 ${list.size} 个备份"
+                    showWebdavBackupList(cfg, list)
+                }
+            }
+        }.start()
+    }
+
+    private fun showWebdavBackupList(cfg: WebDavConfig, files: List<WebDavFile>) {
+        val labels = files.map { webdavFileLabel(it) }.toTypedArray()
+        AlertDialog.Builder(requireContext())
+            .setTitle("从网盘恢复")
+            .setItems(labels) { _, which -> confirmWebdavRestore(cfg, files[which]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun webdavBackupTime(name: String): String? {
+        val m = Regex("""kaoqin-backup-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.json""").matchEntire(name) ?: return null
+        val g = m.groupValues
+        return "${g[1]}-${g[2]}-${g[3]} ${g[4]}:${g[5]}:${g[6]}"
+    }
+
+    private fun webdavFileLabel(file: WebDavFile): String {
+        val time = webdavBackupTime(file.name) ?: file.name
+        return if (file.size > 0) "$time · ${formatBytes(file.size)}" else time
+    }
+
+    private fun confirmWebdavRestore(cfg: WebDavConfig, file: WebDavFile) {
+        val label = webdavBackupTime(file.name) ?: file.name
+        AlertDialog.Builder(requireContext())
+            .setTitle("从网盘恢复")
+            .setMessage("将用网盘备份（$label）覆盖当前全部打卡记录、照片、缺勤说明、班次与设置，且不能撤销。\n\n确定恢复吗？")
+            .setPositiveButton("确定恢复") { _, _ -> doWebdavRestore(cfg, file) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doWebdavRestore(cfg: WebDavConfig, file: WebDavFile) {
+        if (webdavBusy) return
+        setWebdavBusy(true)
+        tvWebdavStatus.text = "正在从网盘恢复…"
+        val act = requireActivity()
+        val ctx = act.applicationContext
+        val repo = app.repo
+        val prefs = app.prefs
+        Thread {
+            var ok = false
+            var errMsg: String? = null
+            try {
+                val text = WebDavClient.download(cfg, file.name)
+                val err = BackupManager.restore(ctx, repo, prefs, text)
+                if (err != null) throw IllegalStateException(err)
+                // 恢复的是旧版备份时，也把行政班旧默认时间迁移到当前默认时间
+                if (prefs.migrateAdminDefaults()) {
+                    repo.migrateAdminTimes(
+                        LocalDate.now().toString(),
+                        listOf(510, 720, 870, 1080), listOf(510, 720, 840, 1050),
+                        prefs.getTimes(Season.SUMMER, ShiftType.ADMIN),
+                        prefs.getTimes(Season.WINTER, ShiftType.ADMIN)
+                    )
+                }
+                ok = true
+            } catch (e: Exception) {
+                errMsg = e.message ?: e.javaClass.simpleName
+            }
+            act.runOnUiThread {
+                if (!isAdded) return@runOnUiThread
+                setWebdavBusy(false)
+                refresh()
+                if (ok) {
+                    tvWebdavStatus.text = "已从网盘恢复：${webdavBackupTime(file.name) ?: file.name}"
+                    Toast.makeText(requireContext(), "网盘备份恢复成功", Toast.LENGTH_LONG).show()
+                } else {
+                    val msg = "恢复失败：${errMsg ?: "未知错误"}"
+                    tvWebdavStatus.text = msg
+                    Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
                 }
             }
         }.start()

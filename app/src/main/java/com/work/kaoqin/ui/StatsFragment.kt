@@ -320,15 +320,25 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                 if (seg.status != Status.ABSENT && seg.status != Status.MISSING) continue
                 val item = layoutInflater.inflate(R.layout.item_absence, llAbsences, false)
                 val tvTitle = item.findViewById<TextView>(R.id.tvAbsTitle)
+                val tvScope = item.findViewById<TextView>(R.id.tvAbsScope)
+                val tvStatus = item.findViewById<TextView>(R.id.tvAbsStatus)
                 val tvDesc = item.findViewById<TextView>(R.id.tvAbsDesc)
                 tvTitle.text = "${d.localDate.monthValue}月${d.localDate.dayOfMonth}日 · ${seg.name}"
-                tvDesc.text = when (seg.status) {
-                    Status.ABSENT ->
-                        if (twoSeg) "缺勤半天（未说明）· 点击填写原因 ›"
-                        else "缺勤 1 天（未说明）· 点击填写原因 ›"
-                    else -> "缺勤半天（${seg.statusLabel.substringBefore(" ·")}）· 点击补卡或说明 ›"
+                val sc = scopeStyle(!twoSeg)
+                tvScope.text = if (twoSeg) "半天" else "全天"
+                tvScope.setTextColor(sc.fg)
+                tvScope.background = roundedBg(sc.bg, 7f)
+                if (seg.status == Status.ABSENT) {
+                    tvStatus.text = "缺勤"
+                    tvStatus.setTextColor(0xFFDC2626.toInt())
+                    tvStatus.background = roundedBg(0xFFFDE8E8.toInt(), 7f)
+                    tvDesc.text = "未说明，点击填写原因"
+                } else {
+                    tvStatus.text = "缺卡"
+                    tvStatus.setTextColor(0xFFB45309.toInt())
+                    tvStatus.background = roundedBg(0xFFFDEED4.toInt(), 7f)
+                    tvDesc.text = "${seg.statusLabel.substringBefore(" ·")}，点击补卡或说明"
                 }
-                tvDesc.setTextColor(statusStyle(seg.status).fg)
                 item.setOnClickListener {
                     startActivity(
                         Intent(requireContext(), DayDetailActivity::class.java).putExtra("date", d.date)
