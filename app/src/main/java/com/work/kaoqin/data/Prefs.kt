@@ -186,6 +186,22 @@ class Prefs(context: Context) {
         get() = sp.getString("webdav_last_backup_name", "") ?: ""
         set(v) { sp.edit().putString("webdav_last_backup_name", v).apply() }
 
+    /** WebDAV 自动同步周期：off / day / week / month */
+    var webdavAutoSync: String
+        get() = sp.getString("webdav_auto_sync", WEBDAV_SYNC_OFF) ?: WEBDAV_SYNC_OFF
+        set(v) {
+            val value = if (v in WEBDAV_SYNC_MODES) v else WEBDAV_SYNC_OFF
+            sp.edit().putString("webdav_auto_sync", value).apply()
+        }
+
+    var webdavLastAutoSyncAt: Long
+        get() = sp.getLong("webdav_last_auto_sync_at", 0L)
+        set(v) { sp.edit().putLong("webdav_last_auto_sync_at", v).apply() }
+
+    var webdavLastAutoSyncError: String
+        get() = sp.getString("webdav_last_auto_sync_error", "") ?: ""
+        set(v) { sp.edit().putString("webdav_last_auto_sync_error", v).apply() }
+
     fun webdavConfig(): WebDavConfig = WebDavConfig(
         serverUrl = webdavUrl,
         username = webdavUser,
@@ -234,6 +250,12 @@ class Prefs(context: Context) {
 
     companion object {
         private const val WEBDAV_KEY_PREFIX = "webdav_"
+
+        const val WEBDAV_SYNC_OFF = "off"
+        const val WEBDAV_SYNC_DAY = "day"
+        const val WEBDAV_SYNC_WEEK = "week"
+        const val WEBDAV_SYNC_MONTH = "month"
+        val WEBDAV_SYNC_MODES = setOf(WEBDAV_SYNC_OFF, WEBDAV_SYNC_DAY, WEBDAV_SYNC_WEEK, WEBDAV_SYNC_MONTH)
 
         fun defaultTimes(season: Season, shift: ShiftType): List<Int> = when (shift) {
             ShiftType.ADMIN ->

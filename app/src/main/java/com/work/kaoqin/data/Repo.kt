@@ -192,6 +192,30 @@ class Repo(context: Context) {
         }
     }
 
+    /** 所有填写过缺勤 / 请假说明的日期（升序），用于按月份展示全部情况说明。 */
+    fun getAbsenceDates(): List<String> {
+        val list = ArrayList<String>()
+        db.rawQuery("SELECT DISTINCT date FROM absences ORDER BY date ASC", null).use { c ->
+            while (c.moveToNext()) list.add(c.getString(0))
+        }
+        return list
+    }
+
+    /** 最早有考勤记录（快照 / 打卡 / 情况说明）的日期，用于导出全部考勤记录。 */
+    fun getEarliestRecordDate(): String? {
+        var earliest: String? = null
+        for (table in listOf("day_meta", "punches", "absences")) {
+            db.rawQuery("SELECT MIN(date) FROM $table", null).use { c ->
+                if (c.moveToNext() && !c.isNull(0)) {
+                    val v = c.getString(0)
+                    val cur = earliest
+                    if (v != null && (cur == null || v < cur)) earliest = v
+                }
+            }
+        }
+        return earliest
+    }
+
     fun getHoliday(date: String): Holiday? {
         db.rawQuery("SELECT name,is_off FROM holidays WHERE date=?", arrayOf(date)).use { c ->
             if (c.moveToNext()) return Holiday(date, c.getString(0), c.getInt(1) == 1)

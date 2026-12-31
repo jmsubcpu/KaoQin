@@ -213,7 +213,7 @@ object WebDavClient {
             if (depth != null) builder.header("Depth", depth)
             if (sendAuth && auth != null) builder.header("Authorization", auth)
             for ((k, v) in headers) builder.header(k, v)
-            builder.header("User-Agent", "KaoQin/1.2 Android")
+            builder.header("User-Agent", "KaoQin/1.3 Android")
 
             val response = try {
                 client.newCall(builder.build()).execute()

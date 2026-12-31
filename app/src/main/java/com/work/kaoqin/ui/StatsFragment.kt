@@ -1,6 +1,7 @@
 package com.work.kaoqin.ui
 
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.SpannableString
@@ -14,6 +15,7 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import com.google.android.material.button.MaterialButton
 import com.work.kaoqin.App
@@ -30,6 +32,7 @@ import java.util.Locale
 class StatsFragment : Fragment(R.layout.fragment_stats) {
 
     private lateinit var tvMonth: TextView
+    private lateinit var tvBackToMonth: TextView
     private lateinit var tvHolidayWarn: TextView
     private lateinit var btnPrevMonth: MaterialButton
     private lateinit var btnNextMonth: MaterialButton
@@ -51,6 +54,7 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         tvMonth = view.findViewById(R.id.tvMonth)
+        tvBackToMonth = view.findViewById(R.id.tvBackToMonth)
         tvHolidayWarn = view.findViewById(R.id.tvHolidayWarn)
         tvHolidayWarn.background = roundedBg(0xFFFDEED4.toInt(), 10f)
         btnPrevMonth = view.findViewById(R.id.btnPrevMonth)
@@ -77,6 +81,11 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
                 currentMonth = currentMonth.plusMonths(1)
                 refresh()
             }
+        }
+        tvMonth.setOnClickListener { showMonthPickerDialog() }
+        tvBackToMonth.setOnClickListener {
+            currentMonth = YearMonth.now()
+            refresh()
         }
         view.findViewById<View>(R.id.cardAttend).setOnClickListener { openDetail("attend") }
         view.findViewById<View>(R.id.cardHours).setOnClickListener { openDetail("hours") }
@@ -130,13 +139,145 @@ class StatsFragment : Fragment(R.layout.fragment_stats) {
         }
     }
 
+    private fun showMonthPickerDialog() {
+        if (!isAdded) return
+        val ctx = requireContext()
+        val nowMonth = YearMonth.now()
+        val maxMonth = nowMonth.plusMonths(12)
+        val minYear = minOf(2020, currentMonth.year)
+        var pickerYear = currentMonth.year
+        var dialogRef: AlertDialog? = null
+
+        val ll = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+
+        val yearRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val btnPrevYear = TextView(ctx).apply {
+            text = "‹"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(Color.parseColor("#0F172A"))
+            background = roundedBg(0xFFF1F5F9.toInt(), 10f)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        }
+        val tvYear = TextView(ctx).apply {
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0F172A"))
+        }
+        val btnNextYear = TextView(ctx).apply {
+            text = "›"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(Color.parseColor("#0F172A"))
+            background = roundedBg(0xFFF1F5F9.toInt(), 10f)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        }
+        yearRow.addView(btnPrevYear)
+        yearRow.addView(tvYear, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        yearRow.addView(btnNextYear)
+        ll.addView(yearRow)
+
+        val grid = GridLayout(ctx).apply { columnCount = 4 }
+        val gridLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        gridLp.topMargin = dp(10)
+        ll.addView(grid, gridLp)
+
+        val hint = TextView(ctx).apply {
+            text = "点击月份直接跳转；可查看过去月份及未来 12 个月"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        ll.addView(hint)
+
+        fun rebuild() {
+            tvYear.text = "${pickerYear}年"
+            btnPrevYear.alpha = if (pickerYear > minYear) 1f else 0.35f
+            btnNextYear.alpha = if (pickerYear < maxMonth.year) 1f else 0.35f
+            grid.removeAllViews()
+            for (m in 1..12) {
+                val ym = YearMonth.of(pickerYear, m)
+                val selected = ym == currentMonth
+                val disabled = ym.isAfter(maxMonth)
+                val cell = TextView(ctx).apply {
+                    text = "${m}月"
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(
+                        when {
+                            selected -> Color.WHITE
+                            disabled -> 0xFFCBD5E1.toInt()
+                            else -> 0xFF334155.toInt()
+                        }
+                    )
+                    background = when {
+                        selected -> roundedBg(0xFF2563EB.toInt(), 10f)
+                        disabled -> roundedBg(0xFFF8FAFC.toInt(), 10f)
+                        else -> roundedBg(0xFFF1F5F9.toInt(), 10f)
+                    }
+                }
+                val lp = GridLayout.LayoutParams(GridLayout.spec((m - 1) / 4), GridLayout.spec((m - 1) % 4, 1f))
+                lp.width = 0
+                lp.height = dp(42)
+                lp.setMargins(dp(4), dp(4), dp(4), dp(4))
+                cell.layoutParams = lp
+                if (!disabled) {
+                    cell.setOnClickListener {
+                        currentMonth = ym
+                        refresh()
+                        dialogRef?.dismiss()
+                    }
+                }
+                grid.addView(cell)
+            }
+        }
+
+        btnPrevYear.setOnClickListener {
+            if (pickerYear > minYear) {
+                pickerYear--
+                rebuild()
+            }
+        }
+        btnNextYear.setOnClickListener {
+            if (pickerYear < maxMonth.year) {
+                pickerYear++
+                rebuild()
+            }
+        }
+        rebuild()
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("选择年月")
+            .setView(ll)
+            .setNegativeButton("取消", null)
+            .setNeutralButton("回到本月") { _, _ ->
+                currentMonth = nowMonth
+                refresh()
+            }
+            .create()
+        dialogRef = dialog
+        dialog.show()
+    }
+
     private fun refresh() {
         if (!isAdded) return
         val a = app()
         val data = AttendanceCalc.monthData(currentMonth, a.repo, a.prefs)
         val s = data.summary
 
-        tvMonth.text = "${currentMonth.year}年${currentMonth.monthValue}月"
+        tvMonth.text = "${currentMonth.year}年${currentMonth.monthValue}月 ▾"
+        tvBackToMonth.visibility = if (currentMonth == YearMonth.now()) View.GONE else View.VISIBLE
         btnNextMonth.isEnabled = currentMonth.isBefore(YearMonth.now().plusMonths(12))
         if (a.prefs.useStatutory && currentMonth.year !in a.repo.getHolidayYears()) {
             val y = currentMonth.year

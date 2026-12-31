@@ -34,10 +34,12 @@ import com.work.kaoqin.core.HolidayManager
 import com.work.kaoqin.core.Season
 import com.work.kaoqin.core.SeasonSwitcher
 import com.work.kaoqin.core.ShiftType
+import com.work.kaoqin.core.Status
 import com.work.kaoqin.core.TimeU
 import com.work.kaoqin.data.BackupManager
 import com.work.kaoqin.data.PhotoUsage
 import com.work.kaoqin.data.Prefs
+import com.work.kaoqin.data.WebDavAutoSync
 import com.work.kaoqin.data.WebDavClient
 import com.work.kaoqin.data.WebDavConfig
 import com.work.kaoqin.data.WebDavFile
@@ -77,6 +79,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private lateinit var tvPhotoCleanStatus: TextView
     private lateinit var btnCleanPhotos: MaterialButton
     private lateinit var tvWebdavInfo: TextView
+    private lateinit var tvWebdavAuto: TextView
     private lateinit var tvWebdavStatus: TextView
     private lateinit var btnWebdavConfig: MaterialButton
     private lateinit var btnWebdavBackup: MaterialButton
@@ -85,6 +88,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
     private var binding = false
     private var updatingHoliday = false
     private var webdavBusy = false
+    private var pendingCsvRange = "month"
+    private var pendingCsvKind = "attendance"
+    private var pendingCsvFallbackName = ""
+    private var pendingAutoSyncMode: String? = null
 
     private val createBackupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) doExportBackup(uri)
@@ -98,7 +105,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         if (uri != null) importHolidayFile(uri)
     }
 
-    // 导出本月 CSV：弹出系统保存界面，由用户自行选择保存文件夹与文件名
+    // 导出 CSV：弹出系统保存界面，由用户自行选择保存文件夹与文件名
     private val exportCsvLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) exportCsvToUri(uri)
     }
@@ -132,6 +139,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         tvPhotoCleanStatus = view.findViewById(R.id.tvPhotoCleanStatus)
         btnCleanPhotos = view.findViewById(R.id.btnCleanPhotos)
         tvWebdavInfo = view.findViewById(R.id.tvWebdavInfo)
+        tvWebdavAuto = view.findViewById(R.id.tvWebdavAuto)
         tvWebdavStatus = view.findViewById(R.id.tvWebdavStatus)
         btnWebdavConfig = view.findViewById(R.id.btnWebdavConfig)
         btnWebdavBackup = view.findViewById(R.id.btnWebdavBackup)
@@ -190,14 +198,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 Toast.makeText(requireContext(), "无法打开文件选择器：${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
-        view.findViewById<View>(R.id.btnExport).setOnClickListener {
-            val fileName = "考勤记录_${YearMonth.now()}.csv"
-            try {
-                exportCsvLauncher.launch(fileName)
-            } catch (e: Exception) {
-                Toast.makeText(requireContext(), "无法打开文件保存界面：${e.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
+        view.findViewById<View>(R.id.btnExport).setOnClickListener { showCsvExportDialog() }
         view.findViewById<View>(R.id.btnExportBackup).setOnClickListener {
             val name = "考勤打卡备份_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date()) + ".json"
             try {
@@ -217,6 +218,7 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         btnWebdavConfig.setOnClickListener { showWebdavConfigDialog() }
         btnWebdavBackup.setOnClickListener { startWebdavBackup() }
         btnWebdavRestore.setOnClickListener { startWebdavRestoreList() }
+        tvWebdavAuto.setOnClickListener { showWebdavAutoSyncDialog() }
     }
 
     override fun onResume() {
@@ -787,6 +789,25 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 "还没有备份到网盘"
             }
         }
+        val mode = prefs.webdavAutoSync
+        val modeLabel = when (mode) {
+            Prefs.WEBDAV_SYNC_DAY -> "每天一次"
+            Prefs.WEBDAV_SYNC_WEEK -> "每周一次"
+            Prefs.WEBDAV_SYNC_MONTH -> "每月一次"
+            else -> "关闭"
+        }
+        val autoExtra = if (mode == Prefs.WEBDAV_SYNC_OFF) {
+            ""
+        } else {
+            val lastAuto = prefs.webdavLastAutoSyncAt
+            val err = prefs.webdavLastAutoSyncError
+            when {
+                err.isNotBlank() -> " · 上次失败：$err"
+                lastAuto > 0 -> " · 上次 " + SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(lastAuto))
+                else -> ""
+            }
+        }
+        tvWebdavAuto.text = "自动同步：$modeLabel$autoExtra  ›"
         val enabled = !webdavBusy
         btnWebdavConfig.isEnabled = enabled
         btnWebdavBackup.isEnabled = enabled
@@ -859,9 +880,13 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             .setTitle("WebDAV 网盘设置")
             .setView(scroll)
             .setPositiveButton("保存", null)
-            .setNegativeButton("取消", null)
+            .setNegativeButton("取消") { d, _ ->
+                pendingAutoSyncMode = null
+                d.dismiss()
+            }
             .setNeutralButton("测试连接", null)
             .create()
+        dialog.setOnCancelListener { pendingAutoSyncMode = null }
         dialog.show()
 
         fun readConfig(): WebDavConfig = WebDavConfig(
@@ -882,7 +907,24 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             prefs.webdavUser = cfg.username
             prefs.webdavPassword = cfg.password
             prefs.webdavDir = cfg.directory
-            Toast.makeText(ctx, "已保存 WebDAV 设置", Toast.LENGTH_SHORT).show()
+            val pendingMode = pendingAutoSyncMode
+            pendingAutoSyncMode = null
+            if (pendingMode != null && pendingMode != Prefs.WEBDAV_SYNC_OFF) {
+                prefs.webdavAutoSync = pendingMode
+                try { WebDavAutoSync.schedule(ctx, pendingMode) } catch (_: Exception) { }
+                val label = when (pendingMode) {
+                    Prefs.WEBDAV_SYNC_DAY -> "每天一次"
+                    Prefs.WEBDAV_SYNC_WEEK -> "每周一次"
+                    Prefs.WEBDAV_SYNC_MONTH -> "每月一次"
+                    else -> ""
+                }
+                Toast.makeText(ctx, "已保存 WebDAV 设置并开启自动同步：$label", Toast.LENGTH_SHORT).show()
+            } else {
+                if (prefs.webdavAutoSync != Prefs.WEBDAV_SYNC_OFF) {
+                    try { WebDavAutoSync.schedule(ctx, prefs.webdavAutoSync) } catch (_: Exception) { }
+                }
+                Toast.makeText(ctx, "已保存 WebDAV 设置", Toast.LENGTH_SHORT).show()
+            }
             dialog.dismiss()
             refreshWebdavInfo()
         }
@@ -916,6 +958,46 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 }
             }.start()
         }
+    }
+
+    private fun showWebdavAutoSyncDialog() {
+        if (webdavBusy) return
+        val ctx = requireContext()
+        val modes = listOf(
+            Prefs.WEBDAV_SYNC_OFF to "关闭",
+            Prefs.WEBDAV_SYNC_DAY to "每天一次",
+            Prefs.WEBDAV_SYNC_WEEK to "每周一次",
+            Prefs.WEBDAV_SYNC_MONTH to "每月一次"
+        )
+        val current = modes.indexOfFirst { it.first == app.prefs.webdavAutoSync }.let { if (it < 0) 0 else it }
+        AlertDialog.Builder(ctx)
+            .setTitle("WebDAV 自动同步")
+            .setSingleChoiceItems(modes.map { it.second }.toTypedArray(), current) { dialog, which ->
+                val mode = modes[which].first
+                if (mode != Prefs.WEBDAV_SYNC_OFF) {
+                    val cfg = app.prefs.webdavConfig()
+                    if (cfg.validate() != null) {
+                        dialog.dismiss()
+                        pendingAutoSyncMode = mode
+                        Toast.makeText(ctx, "请先配置 WebDAV 网盘", Toast.LENGTH_SHORT).show()
+                        showWebdavConfigDialog()
+                        return@setSingleChoiceItems
+                    }
+                }
+                app.prefs.webdavAutoSync = mode
+                try {
+                    WebDavAutoSync.schedule(ctx, mode)
+                } catch (e: Exception) {
+                    Toast.makeText(ctx, "设置自动同步失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+                dialog.dismiss()
+                refreshWebdavInfo()
+                val label = modes[which].second
+                val msg = if (mode == Prefs.WEBDAV_SYNC_OFF) "已关闭自动同步" else "已开启自动同步：$label"
+                Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun ensureWebdavConfigured(): WebDavConfig? {
@@ -1226,6 +1308,77 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
 
     private data class CsvExportResult(val uri: Uri, val fileName: String)
 
+    private fun showCsvExportDialog() {
+        val ctx = requireContext()
+        val now = YearMonth.now()
+        val ll = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+
+        ll.addView(fieldLabel(ctx, "导出范围"))
+        val rgRange = RadioGroup(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val rbMonth = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "本月（${now.year}年${now.monthValue}月）"
+            textSize = 14f
+            isChecked = true
+        }
+        val rbAll = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "全部"
+            textSize = 14f
+        }
+        rgRange.addView(rbMonth)
+        rgRange.addView(rbAll)
+        ll.addView(rgRange)
+
+        ll.addView(fieldLabel(ctx, "导出内容"))
+        val rgKind = RadioGroup(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val rbAttendance = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "考勤记录"
+            textSize = 14f
+            isChecked = true
+        }
+        val rbExplain = RadioButton(ctx).apply {
+            id = View.generateViewId()
+            text = "情况说明"
+            textSize = 14f
+        }
+        rgKind.addView(rbAttendance)
+        rgKind.addView(rbExplain)
+        ll.addView(rgKind)
+        ll.addView(hintText(ctx, "考勤记录包含每天各时段的上下班时间、状态与工时；情况说明按月分组，列出半天 / 全天、星期、原因和备注。"))
+
+        val dialog = AlertDialog.Builder(ctx)
+            .setTitle("导出数据")
+            .setView(ll)
+            .setPositiveButton("导出", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val range = if (rgRange.checkedRadioButtonId == rbAll.id) "all" else "month"
+            val kind = if (rgKind.checkedRadioButtonId == rbExplain.id) "explain" else "attendance"
+            val fileName = when {
+                kind == "explain" && range == "all" -> "情况说明_全部.csv"
+                kind == "explain" -> "情况说明_$now.csv"
+                range == "all" -> "考勤记录_全部.csv"
+                else -> "考勤记录_$now.csv"
+            }
+            dialog.dismiss()
+            pendingCsvRange = range
+            pendingCsvKind = kind
+            pendingCsvFallbackName = fileName
+            try {
+                exportCsvLauncher.launch(fileName)
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "无法打开文件保存界面：${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun csv(s: String?): String {
         val v = s ?: ""
         return if (v.contains(',') || v.contains('"') || v.contains('\n')) {
@@ -1233,11 +1386,29 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
         } else v
     }
 
-    private fun buildMonthCsv(ym: YearMonth): String {
-        val data = AttendanceCalc.monthData(ym, app.repo, app.prefs)
+    private fun buildAttendanceCsv(all: Boolean): String {
         val sb = StringBuilder()
         sb.append('\uFEFF')
         sb.append("日期,星期,班次,季节,是否工作日,当日状态,时段,应上班,实际上班,应下班,实际下班,时段状态,迟到(分钟),早退(分钟),工时(小时),加班(分钟),缺勤/请假原因,备注\r\n")
+        if (all) {
+            val end = YearMonth.now()
+            var start = app.repo.getEarliestRecordDate()?.let {
+                try { YearMonth.from(LocalDate.parse(it)) } catch (_: Exception) { null }
+            } ?: end
+            if (start.isAfter(end)) start = end
+            var m = start
+            while (!m.isAfter(end)) {
+                appendAttendanceMonthCsv(sb, m)
+                m = m.plusMonths(1)
+            }
+        } else {
+            appendAttendanceMonthCsv(sb, YearMonth.now())
+        }
+        return sb.toString()
+    }
+
+    private fun appendAttendanceMonthCsv(sb: StringBuilder, ym: YearMonth) {
+        val data = AttendanceCalc.monthData(ym, app.repo, app.prefs)
         for (r in data.days) {
             if (r.isFuture) continue
             if (!r.workday.isWorkday && r.punches.isEmpty()) continue
@@ -1268,20 +1439,81 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
                 sb.append(fields.joinToString(",") { csv(it) }).append("\r\n")
             }
         }
+    }
+
+    private fun buildExplainCsv(baseMonth: YearMonth, all: Boolean): String {
+        val today = LocalDate.now()
+        val grouped = java.util.TreeMap<YearMonth, MutableList<com.work.kaoqin.core.DayResult>>()
+        for (dateStr in app.repo.getAbsenceDates()) {
+            val r = try {
+                AttendanceCalc.dayResult(dateStr, app.repo, app.prefs)
+            } catch (_: Exception) {
+                continue
+            }
+            if (r.isFuture || !r.localDate.isBefore(today)) continue
+            if (!r.workday.isWorkday || r.explainedHalf <= 0) continue
+            val ym = YearMonth.from(r.localDate)
+            if (!all && ym != baseMonth) continue
+            grouped.getOrPut(ym) { ArrayList() }.add(r)
+        }
+
+        val sb = StringBuilder()
+        sb.append('\uFEFF')
+        sb.append("日期,半天,全天,星期,原因,备注\r\n")
+        if (grouped.isEmpty()) return sb.toString()
+
+        var lastYear: Int? = null
+        for ((month, list) in grouped) {
+            if (lastYear != month.year) {
+                sb.append(csv("${month.year}年")).append(",,,,,\r\n")
+                lastYear = month.year
+            }
+            sb.append(csv("${month.monthValue}月")).append(",,,,,\r\n")
+            for (d in list.sortedBy { it.date }) {
+                val full = d.explainedHalf >= 2
+                val dayNo = d.localDate.dayOfMonth.toString()
+                val segs = d.segments.filter { it.status == Status.EXPLAINED }
+                val reason = segs.map { it.reason?.trim().orEmpty() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("；")
+                    .ifBlank { "已说明" }
+                val note = segs.map { it.note?.trim().orEmpty() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("；")
+                val fields = listOf(
+                    "日期",
+                    if (full) "" else dayNo,
+                    if (full) dayNo else "",
+                    TimeU.weekCn(d.localDate),
+                    reason,
+                    note
+                )
+                sb.append(fields.joinToString(",") { csv(it) }).append("\r\n")
+            }
+            sb.append("\r\n")
+        }
         return sb.toString()
     }
 
     private fun exportCsvToUri(uri: Uri) {
         val act = requireActivity()
         val resolver = act.applicationContext.contentResolver
-        val fallbackName = "考勤记录_${YearMonth.now()}.csv"
+        val fallbackName = pendingCsvFallbackName.ifBlank { "考勤记录_${YearMonth.now()}.csv" }
+        val range = pendingCsvRange
+        val kind = pendingCsvKind
         tvExportPath.text = "正在导出…"
         Thread {
             var result: CsvExportResult? = null
             var error: String? = null
             try {
                 val ym = YearMonth.now()
-                val csvText = buildMonthCsv(ym)
+                val csvText = if (kind == "explain") {
+                    buildExplainCsv(ym, range == "all")
+                } else {
+                    buildAttendanceCsv(range == "all")
+                }
                 val bytes = csvText.toByteArray(Charsets.UTF_8)
                 if (!writeBytes(resolver, uri, bytes)) throw IllegalStateException("写入 CSV 文件失败")
                 val savedName = queryDocumentName(resolver, uri) ?: fallbackName
@@ -1348,10 +1580,10 @@ class SettingsFragment : Fragment(R.layout.fragment_settings) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/csv"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newUri(requireContext().contentResolver, "考勤记录", uri)
+                clipData = ClipData.newUri(requireContext().contentResolver, "导出数据", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "分享考勤记录"))
+            startActivity(Intent.createChooser(intent, "分享导出数据"))
         } catch (e: Exception) {
             Toast.makeText(requireContext(), "无法分享：${e.message}", Toast.LENGTH_SHORT).show()
         }

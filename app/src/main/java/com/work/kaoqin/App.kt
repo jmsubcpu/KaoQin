@@ -5,6 +5,7 @@ import com.work.kaoqin.core.HolidayManager
 import com.work.kaoqin.core.ShiftType
 import com.work.kaoqin.data.Prefs
 import com.work.kaoqin.data.Repo
+import com.work.kaoqin.data.WebDavAutoSync
 import java.time.LocalDate
 
 class App : Application() {
@@ -17,6 +18,10 @@ class App : Application() {
         prefs = Prefs(this)
         migrateAdminDefaultTimes()
         HolidayManager.seedIfNeeded(this, repo, prefs)
+        try {
+            WebDavAutoSync.ensure(this)
+        } catch (_: Exception) {
+        }
     }
 
     /** v1.4 首次启动：迁移行政班默认时间，并同步今天及未来还没按新时间保存的考勤快照。 */

@@ -4,11 +4,21 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.StyleSpan
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -16,6 +26,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.widget.doOnTextChanged
 import com.work.kaoqin.App
 import com.work.kaoqin.R
 import com.work.kaoqin.core.AttendanceCalc
@@ -35,7 +46,13 @@ class StatsDetailActivity : AppCompatActivity() {
     private lateinit var tvDetailHint: TextView
     private lateinit var tvSelectAll: TextView
     private lateinit var btnDeleteSelected: TextView
+    private lateinit var svDetail: ScrollView
     private lateinit var llList: LinearLayout
+    private lateinit var llExplainSearch: LinearLayout
+    private lateinit var etExplainSearch: EditText
+    private lateinit var btnClearSearch: TextView
+    private lateinit var svSearchResults: ScrollView
+    private lateinit var llSearchResults: LinearLayout
     private var ym: YearMonth = YearMonth.now()
     private var type: String = "attend"
 
@@ -49,10 +66,19 @@ class StatsDetailActivity : AppCompatActivity() {
     )
 
     private data class SelectableRow(val dateKey: String, val item: View, val check: TextView)
+    private data class ExplainSearchHit(
+        val date: LocalDate,
+        val full: Boolean,
+        val day: DayResult,
+        val note: String
+    )
 
     private var selectionMode = false
     private val selectedDates = LinkedHashSet<String>()
     private val selectableRows = ArrayList<SelectableRow>()
+    private var explainMonths: List<ExplainMonth> = emptyList()
+    private val explainRowViews = HashMap<String, View>()
+    private val explainMonthBanners = HashMap<YearMonth, View>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,16 +98,49 @@ class StatsDetailActivity : AppCompatActivity() {
         tvDetailHint = findViewById(R.id.tvDetailHint)
         tvSelectAll = findViewById(R.id.tvSelectAll)
         btnDeleteSelected = findViewById(R.id.btnDeleteSelected)
+        svDetail = findViewById(R.id.svDetail)
         llList = findViewById(R.id.llDetailList)
+        llExplainSearch = findViewById(R.id.llExplainSearch)
+        etExplainSearch = findViewById(R.id.etExplainSearch)
+        btnClearSearch = findViewById(R.id.btnClearSearch)
+        svSearchResults = findViewById(R.id.svSearchResults)
+        llSearchResults = findViewById(R.id.llSearchResults)
         findViewById<View>(R.id.btnBack).setOnClickListener {
-            if (selectionMode) exitSelectionMode() else finish()
+            if (selectionMode) {
+                exitSelectionMode()
+            } else if (type == "explain" && etExplainSearch.text.isNotEmpty()) {
+                etExplainSearch.setText("")
+                etExplainSearch.clearFocus()
+                hideSearchKeyboard()
+            } else {
+                finish()
+            }
         }
         tvSelectAll.setOnClickListener { toggleSelectAll() }
         btnDeleteSelected.setOnClickListener { confirmDeleteSelected() }
+        btnClearSearch.setOnClickListener {
+            etExplainSearch.setText("")
+            etExplainSearch.clearFocus()
+            hideSearchKeyboard()
+        }
+        etExplainSearch.doOnTextChanged { text, _, _, _ ->
+            updateExplainSearch(text?.toString().orEmpty())
+        }
+        etExplainSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideSearchKeyboard()
+                etExplainSearch.clearFocus()
+                true
+            } else false
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (selectionMode) {
                     exitSelectionMode()
+                } else if (type == "explain" && etExplainSearch.text.isNotEmpty()) {
+                    etExplainSearch.setText("")
+                    etExplainSearch.clearFocus()
+                    hideSearchKeyboard()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -149,6 +208,479 @@ class StatsDetailActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------- 情况说明：全部月份表格化展示 ----------------
+
+    private data class ExplainMonth(
+        val ym: YearMonth,
+        val full: List<DayResult>,
+        val half: List<DayResult>
+    )
+
+    private fun renderAllExplain() {
+        val today = LocalDate.now()
+        val grouped = java.util.TreeMap<YearMonth, MutableList<DayResult>>()
+        for (dateStr in app.repo.getAbsenceDates()) {
+            val r = try {
+                AttendanceCalc.dayResult(dateStr, app.repo, app.prefs)
+            } catch (_: Exception) {
+                continue
+            }
+            if (r.isFuture || !r.localDate.isBefore(today)) continue
+            if (!r.workday.isWorkday || r.explainedHalf <= 0) continue
+            grouped.getOrPut(YearMonth.from(r.localDate)) { ArrayList() }.add(r)
+        }
+        val currentYm = YearMonth.now()
+        if (!grouped.containsKey(currentYm)) grouped[currentYm] = ArrayList()
+
+        val months = grouped.map { (m, list) ->
+            ExplainMonth(
+                ym = m,
+                full = list.filter { it.explainedHalf >= 2 }.sortedBy { it.date },
+                half = list.filter { it.explainedHalf == 1 }.sortedBy { it.date }
+            )
+        }
+        val curMonth = months.firstOrNull { it.ym == currentYm }
+        val curFull = curMonth?.full?.size ?: 0
+        val curHalf = curMonth?.half?.size ?: 0
+        tvSubtitle.text = "全部记录 · 本月：全天说明 $curFull 天 · 半天说明 $curHalf 个半天"
+        explainMonths = months
+        explainRowViews.clear()
+        explainMonthBanners.clear()
+
+        var lastYear: Int? = null
+        var currentBanner: View? = null
+        for (m in months) {
+            if (lastYear != m.ym.year) {
+                addYearBanner(m.ym.year)
+                lastYear = m.ym.year
+            }
+            val banner = addMonthBanner(m.ym, m.full.size, m.half.size)
+            explainMonthBanners[m.ym] = banner
+            if (m.ym == currentYm) currentBanner = banner
+            addExplainBox(true, m.full)
+            addExplainBox(false, m.half)
+        }
+        currentBanner?.let { target ->
+            svDetail.post {
+                if (target.parent == null) return@post
+                svDetail.scrollTo(0, (target.top - dp(4)).coerceAtLeast(0))
+            }
+        }
+    }
+
+    private fun addYearBanner(year: Int) {
+        val tv = TextView(this)
+        tv.text = "${year}年"
+        tv.textSize = 14.5f
+        tv.setTypeface(tv.typeface, Typeface.BOLD)
+        tv.setTextColor(Color.WHITE)
+        tv.background = roundedBg(0xFF334155.toInt(), 10f)
+        tv.setPadding(dp(14), dp(9), dp(14), dp(9))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = if (llList.childCount == 0) dp(2) else dp(16)
+        lp.bottomMargin = dp(2)
+        llList.addView(tv, lp)
+    }
+
+    private fun addMonthBanner(ym: YearMonth, fullCount: Int, halfCount: Int): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.background = roundedBg(0xFFFEF3C7.toInt(), 10f)
+        row.setPadding(dp(14), dp(8), dp(12), dp(8))
+
+        val tvMonth = TextView(this)
+        tvMonth.text = "${ym.monthValue}月"
+        tvMonth.textSize = 15f
+        tvMonth.setTypeface(tvMonth.typeface, Typeface.BOLD)
+        tvMonth.setTextColor(0xFF92400E.toInt())
+        tvMonth.includeFontPadding = false
+        row.addView(tvMonth)
+
+        val tvSummary = TextView(this)
+        tvSummary.text = "全天 $fullCount 天 · 半天 $halfCount 个半天"
+        tvSummary.textSize = 11.5f
+        tvSummary.setTextColor(0xFFB45309.toInt())
+        tvSummary.gravity = Gravity.END
+        tvSummary.includeFontPadding = false
+        row.addView(tvSummary, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = dp(8)
+        lp.bottomMargin = dp(6)
+        llList.addView(row, lp)
+        return row
+    }
+
+    private fun addExplainBox(isFullScope: Boolean, days: List<DayResult>) {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = roundedBg(Color.WHITE, 14f)
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setPadding(dp(12), dp(10), dp(12), dp(10))
+
+        val accent = View(this)
+        accent.background = roundedBg(if (isFullScope) 0xFF2563EB.toInt() else 0xFFD97706.toInt(), 2f)
+        val accentLp = LinearLayout.LayoutParams(dp(3), dp(14))
+        accentLp.marginEnd = dp(7)
+        header.addView(accent, accentLp)
+
+        val tvName = TextView(this)
+        tvName.text = if (isFullScope) "全天说明" else "半天说明"
+        tvName.textSize = 13f
+        tvName.setTypeface(tvName.typeface, Typeface.BOLD)
+        tvName.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        header.addView(tvName)
+
+        val tvCount = TextView(this)
+        tvCount.text = if (isFullScope) "共 ${days.size} 天" else "共 ${days.size} 个半天"
+        tvCount.textSize = 12f
+        tvCount.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        tvCount.gravity = Gravity.END
+        header.addView(tvCount, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
+
+        val headerDivider = View(this)
+        headerDivider.setBackgroundColor(0xFFF1F5F9.toInt())
+        val hdLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+        hdLp.leftMargin = dp(12)
+        hdLp.rightMargin = dp(12)
+        card.addView(headerDivider, hdLp)
+
+        if (days.isEmpty()) {
+            val empty = TextView(this)
+            empty.text = "暂无"
+            empty.textSize = 12.5f
+            empty.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
+            empty.setPadding(dp(14), dp(11), dp(14), dp(11))
+            card.addView(empty)
+        } else {
+            days.forEachIndexed { idx, d ->
+                val row = buildExplainRow(d, isFullScope)
+                card.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                if (idx < days.size - 1) {
+                    val div = View(this)
+                    div.setBackgroundColor(0xFFF1F5F9.toInt())
+                    val dlp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1))
+                    dlp.leftMargin = dp(52)
+                    dlp.rightMargin = dp(12)
+                    card.addView(div, dlp)
+                }
+            }
+        }
+
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.bottomMargin = dp(8)
+        llList.addView(card, lp)
+    }
+
+    private fun buildExplainRow(d: DayResult, isFullScope: Boolean): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(8), dp(9), dp(12), dp(9))
+        row.background = roundedBg(Color.WHITE, 10f)
+
+        val check = TextView(this)
+        check.gravity = Gravity.CENTER
+        check.includeFontPadding = false
+        check.textSize = 13f
+        check.setTypeface(check.typeface, Typeface.BOLD)
+        check.visibility = View.GONE
+        val checkLp = LinearLayout.LayoutParams(dp(22), dp(22))
+        checkLp.marginEnd = dp(4)
+        row.addView(check, checkLp)
+
+        val dateCol = LinearLayout(this)
+        dateCol.orientation = LinearLayout.VERTICAL
+        dateCol.gravity = Gravity.CENTER_HORIZONTAL
+        val tvDay = TextView(this)
+        tvDay.text = d.localDate.dayOfMonth.toString()
+        tvDay.textSize = 17f
+        tvDay.setTypeface(tvDay.typeface, Typeface.BOLD)
+        tvDay.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        tvDay.includeFontPadding = false
+        dateCol.addView(tvDay)
+        val tvWeek = TextView(this)
+        tvWeek.text = TimeU.weekCn(d.localDate)
+        tvWeek.textSize = 10.5f
+        tvWeek.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        tvWeek.includeFontPadding = false
+        val weekLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        weekLp.topMargin = dp(3)
+        dateCol.addView(tvWeek, weekLp)
+        row.addView(dateCol, LinearLayout.LayoutParams(dp(38), ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val content = LinearLayout(this)
+        content.orientation = LinearLayout.VERTICAL
+        val entries = explainEntries(d, isFullScope)
+        entries.forEachIndexed { idx, entry ->
+            val entryRow = LinearLayout(this)
+            entryRow.orientation = LinearLayout.HORIZONTAL
+            entryRow.gravity = Gravity.CENTER_VERTICAL
+
+            val tags = LinearLayout(this)
+            tags.orientation = LinearLayout.HORIZONTAL
+            tags.gravity = Gravity.CENTER_VERTICAL
+            entry.tags.forEach { tags.addView(makeTag(it)) }
+            entryRow.addView(tags)
+
+            val noteText = entry.note?.trim().orEmpty()
+            val tvNote = TextView(this)
+            tvNote.text = noteText
+            tvNote.textSize = 13.5f
+            tvNote.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            tvNote.setLineSpacing(0f, 1.15f)
+            tvNote.gravity = Gravity.CENTER_VERTICAL
+            val noteLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            noteLp.leftMargin = dp(2)
+            entryRow.addView(tvNote, noteLp)
+
+            val entryLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (idx > 0) entryLp.topMargin = dp(7)
+            content.addView(entryRow, entryLp)
+        }
+        val contentLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        contentLp.leftMargin = dp(4)
+        row.addView(content, contentLp)
+
+        val dateKey = d.date
+        explainRowViews[dateKey] = row
+        selectableRows.add(SelectableRow(dateKey, row, check))
+        row.setOnLongClickListener { v ->
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (!selectionMode) {
+                selectionMode = true
+                selectedDates.add(dateKey)
+                updateSelectionUi()
+            } else {
+                toggleDate(dateKey)
+            }
+            true
+        }
+        row.setOnClickListener {
+            if (selectionMode) toggleDate(dateKey) else openDayDetail(d.localDate)
+        }
+        return row
+    }
+
+    // ---------------- 情况说明：备注搜索 ----------------
+
+    private fun explainNoteOf(d: DayResult): String =
+        d.segments.filter { it.status == Status.EXPLAINED }
+            .map { it.note?.trim().orEmpty() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("；")
+
+    private fun parseExplainDayQuery(q: String): Int? {
+        val m = Regex("^(\\d{1,2})[日号]?$").matchEntire(q.trim()) ?: return null
+        val n = m.groupValues[1].toIntOrNull() ?: return null
+        return n.takeIf { it in 1..31 }
+    }
+
+    private fun parseExplainWeekdayQuery(q: String): Int? {
+        val s = q.trim()
+        val rest = when {
+            s.startsWith("星期") -> s.removePrefix("星期")
+            s.startsWith("礼拜") -> s.removePrefix("礼拜")
+            s.startsWith("周") -> s.removePrefix("周")
+            else -> return null
+        }
+        return when (rest) {
+            "一" -> 1
+            "二" -> 2
+            "三" -> 3
+            "四" -> 4
+            "五" -> 5
+            "六" -> 6
+            "日", "天", "七" -> 7
+            else -> null
+        }
+    }
+
+    private fun explainMatches(d: DayResult, note: String, q: String): Boolean {
+        if (note.contains(q, ignoreCase = true)) return true
+        val day = parseExplainDayQuery(q)
+        if (day != null && d.localDate.dayOfMonth == day) return true
+        val weekday = parseExplainWeekdayQuery(q)
+        if (weekday != null && d.localDate.dayOfWeek.value == weekday) return true
+        return false
+    }
+
+    private fun updateExplainSearch(raw: String) {
+        if (type != "explain") return
+        btnClearSearch.visibility = if (raw.isNotEmpty()) View.VISIBLE else View.GONE
+        val q = raw.trim()
+        if (q.isEmpty()) {
+            svSearchResults.visibility = View.GONE
+            svDetail.visibility = View.VISIBLE
+            llSearchResults.removeAllViews()
+            return
+        }
+
+        val hits = ArrayList<ExplainSearchHit>()
+        for (m in explainMonths) {
+            for (d in m.full) {
+                val note = explainNoteOf(d)
+                if (explainMatches(d, note, q)) {
+                    hits.add(ExplainSearchHit(d.localDate, true, d, note))
+                }
+            }
+            for (d in m.half) {
+                val note = explainNoteOf(d)
+                if (explainMatches(d, note, q)) {
+                    hits.add(ExplainSearchHit(d.localDate, false, d, note))
+                }
+            }
+        }
+        hits.sortBy { it.date }
+
+        svDetail.visibility = View.GONE
+        svSearchResults.visibility = View.VISIBLE
+        svSearchResults.scrollTo(0, 0)
+        llSearchResults.removeAllViews()
+
+        val header = TextView(this)
+        header.text = if (hits.isEmpty()) {
+            "没有找到与“$q”相关的情况说明"
+        } else {
+            "找到 ${hits.size} 条 · 点击可定位到当月明细"
+        }
+        header.textSize = 12.5f
+        header.setTextColor(ContextCompat.getColor(this, if (hits.isEmpty()) R.color.text_tertiary else R.color.text_secondary))
+        header.setPadding(dp(2), dp(6), dp(2), dp(8))
+        llSearchResults.addView(header)
+
+        for (hit in hits) {
+            llSearchResults.addView(buildExplainSearchCard(hit, q))
+        }
+    }
+
+    private fun buildExplainSearchCard(hit: ExplainSearchHit, query: String): View {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = roundedBg(Color.WHITE, 14f)
+        card.setPadding(dp(12), dp(11), dp(12), dp(11))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.bottomMargin = dp(8)
+        card.layoutParams = lp
+
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.HORIZONTAL
+        top.gravity = Gravity.CENTER_VERTICAL
+        val tvDate = TextView(this)
+        tvDate.text = "${hit.date.year}年${hit.date.monthValue}月${hit.date.dayOfMonth}日 · ${TimeU.weekCn(hit.date)}"
+        tvDate.textSize = 13.5f
+        tvDate.setTypeface(tvDate.typeface, Typeface.BOLD)
+        tvDate.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        top.addView(tvDate, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val st = scopeStyle(hit.full)
+        val badge = TextView(this)
+        badge.text = if (hit.full) "全天" else "半天"
+        badge.textSize = 11.5f
+        badge.setTypeface(badge.typeface, Typeface.BOLD)
+        badge.includeFontPadding = false
+        badge.setTextColor(st.fg)
+        badge.background = roundedBg(st.bg, 9f)
+        badge.setPadding(dp(8), dp(4), dp(8), dp(4))
+        top.addView(badge)
+        card.addView(top)
+
+        val reasons = hit.day.segments
+            .filter { it.status == Status.EXPLAINED }
+            .map { it.reason?.trim().orEmpty() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (reasons.isNotEmpty()) {
+            val tags = LinearLayout(this)
+            tags.orientation = LinearLayout.HORIZONTAL
+            tags.gravity = Gravity.CENTER_VERTICAL
+            for (r in reasons) {
+                val rs = reasonStyle(r)
+                tags.addView(makeTag(CardTag(r, rs.fg, rs.bg)))
+            }
+            val tagsLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tagsLp.topMargin = dp(7)
+            card.addView(tags, tagsLp)
+        }
+
+        if (hit.note.isNotBlank()) {
+            val tvNote = TextView(this)
+            tvNote.text = highlightQuery(hit.note, query)
+            tvNote.textSize = 13.5f
+            tvNote.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            tvNote.setLineSpacing(0f, 1.15f)
+            tvNote.gravity = Gravity.CENTER_VERTICAL
+            val noteLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            noteLp.topMargin = dp(6)
+            card.addView(tvNote, noteLp)
+        }
+
+        card.setOnClickListener { jumpToExplainDate(hit.date.toString()) }
+        return card
+    }
+
+    private fun highlightQuery(text: String, query: String): CharSequence {
+        if (query.isEmpty()) return text
+        val sp = SpannableString(text)
+        var start = text.indexOf(query, 0, ignoreCase = true)
+        while (start >= 0) {
+            val end = start + query.length
+            sp.setSpan(BackgroundColorSpan(0xFFFFE08A.toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sp.setSpan(StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            start = text.indexOf(query, end, ignoreCase = true)
+        }
+        return sp
+    }
+
+    private fun jumpToExplainDate(dateKey: String) {
+        hideSearchKeyboard()
+        etExplainSearch.clearFocus()
+        val date = try { LocalDate.parse(dateKey) } catch (_: Exception) { null }
+        val row = explainRowViews[dateKey]
+        val ymKey = date?.let { YearMonth.from(it) }
+        val banner = ymKey?.let { explainMonthBanners[it] }
+        val target = row ?: banner ?: return
+        val isRow = row != null
+        if (etExplainSearch.text.isNotEmpty()) etExplainSearch.setText("")
+
+        val listener = object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                svDetail.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                if (target.parent == null) return
+                val locTarget = IntArray(2)
+                val locScroll = IntArray(2)
+                target.getLocationInWindow(locTarget)
+                svDetail.getLocationInWindow(locScroll)
+                val targetY = locTarget[1] - locScroll[1] + svDetail.scrollY
+                svDetail.scrollTo(0, (targetY - dp(84)).coerceAtLeast(0))
+                target.setBackground(roundedBg(0xFFEAF2FF.toInt(), 10f))
+                target.postDelayed({
+                    if (!selectionMode && target.parent != null) {
+                        if (isRow) {
+                            if (target === explainRowViews[dateKey]) {
+                                target.setBackground(roundedBg(Color.WHITE, 10f))
+                            }
+                        } else if (ymKey != null && target === explainMonthBanners[ymKey]) {
+                            target.setBackground(roundedBg(0xFFFEF3C7.toInt(), 10f))
+                        }
+                    }
+                }, 1800)
+            }
+        }
+        svDetail.viewTreeObserver.addOnGlobalLayoutListener(listener)
+    }
+
+    private fun hideSearchKeyboard() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(etExplainSearch.windowToken, 0)
+    }
+
     // ---------------- 页面数据 ----------------
 
     private fun render() {
@@ -159,6 +691,25 @@ class StatsDetailActivity : AppCompatActivity() {
         tvSelectAll.visibility = View.GONE
         btnDeleteSelected.visibility = View.GONE
         tvDetailHint.visibility = View.GONE
+
+        if (type == "explain") {
+            llExplainSearch.visibility = View.VISIBLE
+            svSearchResults.visibility = View.GONE
+            svDetail.visibility = View.VISIBLE
+            if (etExplainSearch.text.isNotEmpty()) etExplainSearch.setText("")
+            btnClearSearch.visibility = View.GONE
+            tvTitle.text = "情况说明明细"
+            tvDetailHint.visibility = View.VISIBLE
+            tvDetailHint.text = "搜索备注可快速定位到当月；长按条目可多选删除；点按条目进入当天详情"
+            renderAllExplain()
+            return
+        } else {
+            llExplainSearch.visibility = View.GONE
+            svSearchResults.visibility = View.GONE
+            svDetail.visibility = View.VISIBLE
+            if (etExplainSearch.text.isNotEmpty()) etExplainSearch.setText("")
+            btnClearSearch.visibility = View.GONE
+        }
 
         val data = AttendanceCalc.monthData(ym, app.repo, app.prefs)
         val days = data.days
@@ -270,29 +821,6 @@ class StatsDetailActivity : AppCompatActivity() {
                             CardEntry(listOf(neutralTag(seg.name), warnTag("早退 ${seg.earlyMin} 分钟")))
                         }
                         InfoCard(d.localDate, warnTag("早退"), entries)
-                    }
-                )
-            }
-
-            "explain" -> {
-                tvTitle.text = "情况说明明细"
-                tvSubtitle.text = "$monthPrefix · 全天说明 ${s.explainedWholeDays} 天 · 半天说明 ${s.explainedHalfUnits} 个半天"
-                tvDetailHint.visibility = View.VISIBLE
-                tvDetailHint.text = "长按任一条可勾选，支持多选删除；点按条目仍可进入当天详情"
-                val pastWork = days.filter { it.localDate.isBefore(today) && it.workday.isWorkday }
-                val fullExplained = pastWork.filter { it.explainedHalf >= 2 }
-                val halfExplained = pastWork.filter { it.explainedHalf == 1 }
-
-                addInfoSection(
-                    "全天说明 · ${fullExplained.size} 天",
-                    fullExplained.map { d ->
-                        InfoCard(d.localDate, scopeBadge(true), explainEntries(d, true), selectable = true)
-                    }
-                )
-                addInfoSection(
-                    "半天说明 · ${halfExplained.size} 个半天",
-                    halfExplained.map { d ->
-                        InfoCard(d.localDate, scopeBadge(false), explainEntries(d, false), selectable = true)
                     }
                 )
             }
@@ -473,12 +1001,12 @@ class StatsDetailActivity : AppCompatActivity() {
                 r.check.text = "✓"
                 r.check.setTextColor(Color.WHITE)
                 r.check.background = roundedBg(primary, 11f)
-                r.item.setBackground(roundedBg(0xFFEAF2FF.toInt(), 14f))
+                r.item.setBackground(roundedBg(0xFFEAF2FF.toInt(), 10f))
             } else {
                 r.check.text = ""
                 r.check.setTextColor(Color.TRANSPARENT)
                 r.check.background = roundedBg(Color.WHITE, 11f, 0xFFCBD5E1.toInt(), 1.5f)
-                r.item.setBackground(roundedBg(Color.WHITE, 14f))
+                r.item.setBackground(roundedBg(Color.WHITE, 10f))
             }
         }
         tvTitle.text = "已选 ${selectedDates.size} 项"

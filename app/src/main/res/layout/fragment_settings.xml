@@ -773,7 +773,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="导出本月考勤（CSV）"
+                    android:text="导出数据（CSV）"
                     android:textAllCaps="false" />
 
                 <TextView
@@ -788,7 +788,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="导出文件为 Excel 可直接打开的 CSV 表格，包含每天每个时段的上下班时间、状态、工时与缺勤说明。"
+                    android:text="支持导出考勤记录或情况说明，可选择本月或全部；导出为 Excel 可直接打开的 CSV 表格，保存位置和文件名可自行选择。"
                     android:textColor="@color/text_tertiary"
                     android:textSize="12sp" />
 
@@ -909,6 +909,20 @@
                     android:textAllCaps="false" />
 
                 <TextView
+                    android:id="@+id/tvWebdavAuto"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:background="?attr/selectableItemBackground"
+                    android:paddingLeft="8dp"
+                    android:paddingTop="8dp"
+                    android:paddingRight="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="自动同步：关闭  ›"
+                    android:textColor="@color/primary"
+                    android:textSize="13sp" />
+
+                <TextView
                     android:id="@+id/tvWebdavStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -920,7 +934,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="支持坚果云、Nextcloud 等 WebDAV 网盘。备份内容与本地整机备份相同；账号和密码只保存在本机，不会写入备份文件。"
+                    android:text="支持坚果云、Nextcloud 等 WebDAV 网盘；可设置每天、每周或每月自动同步。备份内容与本地整机备份相同；账号和密码只保存在本机，不会写入备份文件。"
                     android:textColor="@color/text_tertiary"
                     android:textSize="12sp" />
 
@@ -971,7 +985,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:gravity="center"
-            android:text="考勤打卡 v1.2 · 数据全部保存在本机"
+            android:text="考勤打卡 v1.3 · 数据全部保存在本机"
             android:textColor="@color/text_tertiary"
             android:textSize="12sp" />
     </LinearLayout>
